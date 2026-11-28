@@ -216,6 +216,33 @@ async fn versions_are_empty_for_a_name_the_provider_does_not_serve() {
     assert!(provider.versions(&other).await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn versions_come_newest_first_however_tags_are_listed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/widget/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "name": "v1.0.0", "commit": { "sha": "c1" } },
+            { "name": "v1.1.0", "commit": { "sha": "c3" } },
+        ])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let provider = discovered(&server, MANIFEST, Stability::Stable).await;
+
+    // The solver takes the first version in range. An older tag listed first would
+    // win over a newer one, and an open range like `>=1.0` also holds every branch,
+    // so the branch has to come after the tags.
+    assert_eq!(
+        provider.versions(provider.name()).await.unwrap(),
+        vec![
+            parse_version("1.1.0").unwrap(),
+            parse_version("1.0.0").unwrap(),
+            Version::Branch("main".to_owned()),
+        ],
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Offering a branch under its numeric alias
 // ---------------------------------------------------------------------------

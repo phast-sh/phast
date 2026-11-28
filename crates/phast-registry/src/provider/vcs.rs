@@ -12,6 +12,8 @@ use crate::provider::Lockable;
 use crate::router::RegistryOptions;
 use crate::vcs::{Candidate, Host, RefKind, VcsHost, VcsRef, manifest_at};
 
+use std::cmp::Ordering;
+
 use phast_core::lock::phast::{AutoloadSection, PackageDef, SourceRef};
 use phast_core::manifest::{GitRef, VcsType};
 use phast_core::package::PackageName;
@@ -275,12 +277,22 @@ impl Provider for VcsProvider {
     async fn versions(&self, name: &PackageName) -> anyhow::Result<Vec<Version>> {
         if name != &self.name { return Ok(vec![]); }
 
-        Ok(self
+        let mut versions: Vec<Version> = self
             .candidates
             .iter()
             .map(|candidate| candidate.version.clone())
-            .collect(),
-        )
+            .collect();
+
+        // Tags newest first, then branches. The solver takes the first version in
+        // range, and an open range like `>=1.0` also holds every branch, so branches
+        // go last or they'd win over the newest tag.
+        versions.sort_unstable_by(|a, b| match (a, b) {
+            (Version::Numeric(_), Version::Branch(_))  => Ordering::Less,
+            (Version::Branch(_),  Version::Numeric(_)) => Ordering::Greater,
+                                                     _ => b.cmp(a),
+        });
+
+        Ok(versions)
     }
 
     async fn metadata(
