@@ -13,32 +13,12 @@ pub mod virtual_registry;
 
 use crate::provider::PackageMetadata;
 
-use std::collections::HashMap;
 use std::sync::mpsc as sync_mpsc;
-use std::sync::{Arc, Mutex};
 
 use phast_core::package::PackageName;
 use phast_version::Version;
 
 use tokio::sync::mpsc as async_mpsc;
-
-/// Facts the solve discovers as metadata streams in, recorded for `run_solve` to
-/// apply once PubGrub finishes. The dispatcher records them while the solve runs,
-/// and the decisions are made after it.
-#[derive(Default)]
-pub struct SolveObservations {
-    /// Replaced package -> the packages that declare they replace it. A resolved
-    /// package replaced by another resolved package is dropped from the output.
-    pub replaced_by: HashMap<PackageName, Vec<PackageName>>,
-    /// Virtual package -> the packages that declare they provide it. Read after the
-    /// solve: a typo and an interface like `psr/log-implementation` are both absent
-    /// from every registry, and this is what tells them apart.
-    pub provided_by: HashMap<PackageName, Vec<PackageName>>,
-}
-
-// TODO: worth extracting into an Observer of its own.
-/// Shared handle to the [`SolveObservations`] for one solve.
-pub type SharedObservations = Arc<Mutex<SolveObservations>>;
 
 /// A request sent from the PubGrub thread to the dispatcher.
 pub enum ProviderRequest {

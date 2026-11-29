@@ -15,17 +15,15 @@
 use crate::bridge::build_channel;
 use crate::bridge::dispatcher::Dispatcher;
 use crate::bridge::virtual_registry::VirtualRegistry;
-use crate::bridge::{SharedObservations, SolveObservations};
 use crate::hints;
 use crate::provider::Provider;
 use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::Virtuals;
+use crate::solve::{Declarations, Virtuals};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, RequireSpec, Stability, Version, VersionSpec};
@@ -291,20 +289,17 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .cloned()
             .collect();
 
-        // Facts discovered during the solve: virtual packages (written by the dependency
-        // provider) and replace relationships (written by the dispatcher). Read after
-        // the solve to filter the output.
+        // Facts the solve collects: the virtual packages, and which packages replace
+        // or provide each name. The checks after the solve read both.
         let virtuals = Virtuals::default();
-        let observations: SharedObservations = Arc::new(
-            Mutex::new(SolveObservations::default()),
-        );
+        let declarations = Declarations::default();
 
         // Seed the registry with the root's [provide]/[replace] before the solve; the
         // dispatcher fills the rest lazily from real metadata.
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
             VirtualRegistry::new(&self.root_provides, virtuals.clone()),
-            Arc::clone(&observations),
+            declarations.clone(),
         );
 
         let task = tokio::spawn(dispatcher.run(bridge_rx));
@@ -324,20 +319,13 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         // PubGrub has finished; the dispatcher is no longer needed.
         task.abort();
 
-        // The dispatcher has stopped, so we are the only holder;
-        // let's take the facts it accumulated (virtual packages, replaces)
-        // to filter the raw selection.
-        let observations = observations
-            .lock()
-            .unwrap();
-
         // Keep only the packages to install, then verify that each root
         // requirement was found, or is provided or replaced by one of them.
         let resolved = Resolved::new(
             selected,
             &self.platform,
             &virtuals,
-            &observations,
+            &declarations,
         );
         resolved.verify(&declared)?;
 
@@ -353,42 +341,29 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
 struct Resolved {
     /// The packages to install, once the raw selection has been filtered.
     packages: HashMap<PackageName, Version>,
-    /// Absent name -> the packages declaring they provide or replace it.
-    satisfied_by: HashMap<PackageName, Vec<PackageName>>,
+    /// Which packages replace or provide each name, for the names not in `packages`.
+    declarations: Declarations,
 }
 
 #[rustfmt::skip]
 impl Resolved {
-    /// Filter the raw selection down to what installs, and index who carries the rest.
-    ///
-    /// `provide` and `replace` are merged because they answer one question here: a name
-    /// missing from the resolution is fine when something selected carries it, and both
-    /// declarations are ways of carrying it.
+    /// Filter the raw selection down to what installs.
     fn new(
         selected: Vec<(PubGrubPackage, Version)>,
         platform: &HashMap<PackageName, Version>,
         virtuals: &Virtuals,
-        observations: &SolveObservations,
+        declarations: &Declarations,
     ) -> Self {
-        let mut satisfied_by = observations.provided_by.clone();
-
-        for (name, replacers) in &observations.replaced_by {
-            satisfied_by
-                .entry(name.clone())
-                .or_default()
-                .extend(replacers.iter().cloned());
-        }
-
         let packages = filter_resolution(
             selected,
             platform,
             virtuals,
-            observations,
+            declarations,
         );
 
         Self {
             packages,
-            satisfied_by,
+            declarations: declarations.clone(),
         }
     }
 
@@ -417,11 +392,11 @@ impl Resolved {
     ///
     /// Declaring it is not enough: a provider nobody installed satisfies nothing.
     fn is_satisfied(&self, name: &PackageName) -> bool {
-        self.satisfied_by.get(name).is_some_and(|carriers| {
-            carriers
-                .iter()
-                .any(|carrier| self.packages.contains_key(carrier))
-        })
+        self.declarations
+            .providers(name)
+            .into_iter()
+            .chain(self.declarations.replacers(name))
+            .any(|carrier| self.packages.contains_key(&carrier))
     }
 }
 
@@ -470,7 +445,7 @@ fn filter_resolution(
     selected: Vec<(PubGrubPackage, Version)>,
     platform: &HashMap<PackageName, Version>,
     virtuals: &Virtuals,
-    observations: &SolveObservations,
+    declarations: &Declarations,
 ) -> HashMap<PackageName, Version> {
     // Names PubGrub selected:
     // used to test whether a package's replacer is resolved.
@@ -496,11 +471,10 @@ fn filter_resolution(
             },
 
             // Replaced by a co-resolved package, which provides it: don't install it.
-            PubGrubPackage::Package(name) if observations.replaced_by.get(name).is_some_and(|replacers| {
-                replacers
-                    .iter()
-                    .any(|replacer| selected_names.contains(replacer))
-            }) => {
+            PubGrubPackage::Package(name) if declarations
+                .replacers(name)
+                .iter()
+                .any(|replacer| selected_names.contains(replacer)) => {
                 continue;
             },
 
