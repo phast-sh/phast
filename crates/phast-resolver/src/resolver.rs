@@ -22,6 +22,7 @@ use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
+use crate::solve::Virtuals;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -293,6 +294,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         // Facts discovered during the solve: virtual packages (written by the dependency
         // provider) and replace relationships (written by the dispatcher). Read after
         // the solve to filter the output.
+        let virtuals = Virtuals::default();
         let observations: SharedObservations = Arc::new(
             Mutex::new(SolveObservations::default()),
         );
@@ -301,7 +303,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         // dispatcher fills the rest lazily from real metadata.
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
-            VirtualRegistry::new(&self.root_provides),
+            VirtualRegistry::new(&self.root_provides, virtuals.clone()),
             Arc::clone(&observations),
         );
 
@@ -312,7 +314,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             self.platform.clone(),
             root_version.clone(),
             root_dependencies.into_iter().collect(),
-            Arc::clone(&observations),
+            virtuals.clone(),
             self.preferences.clone(),
             self.conflicts.clone(),
         );
@@ -329,7 +331,14 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .lock()
             .unwrap();
 
-        let resolved = Resolved::new(selected, &self.platform, &observations);
+        // Keep only the packages to install, then verify that each root
+        // requirement was found, or is provided or replaced by one of them.
+        let resolved = Resolved::new(
+            selected,
+            &self.platform,
+            &virtuals,
+            &observations,
+        );
         resolved.verify(&declared)?;
 
         Ok(resolved)
@@ -348,6 +357,7 @@ struct Resolved {
     satisfied_by: HashMap<PackageName, Vec<PackageName>>,
 }
 
+#[rustfmt::skip]
 impl Resolved {
     /// Filter the raw selection down to what installs, and index who carries the rest.
     ///
@@ -357,6 +367,7 @@ impl Resolved {
     fn new(
         selected: Vec<(PubGrubPackage, Version)>,
         platform: &HashMap<PackageName, Version>,
+        virtuals: &Virtuals,
         observations: &SolveObservations,
     ) -> Self {
         let mut satisfied_by = observations.provided_by.clone();
@@ -368,8 +379,15 @@ impl Resolved {
                 .extend(replacers.iter().cloned());
         }
 
+        let packages = filter_resolution(
+            selected,
+            platform,
+            virtuals,
+            observations,
+        );
+
         Self {
-            packages: filter_resolution(selected, platform, observations),
+            packages,
             satisfied_by,
         }
     }
@@ -390,7 +408,7 @@ impl Resolved {
             .collect();
 
         match unresolved.is_empty() {
-            true => Ok(()),
+            true  => Ok(()),
             false => Err(ResolveError::Unresolved(unresolved)),
         }
     }
@@ -451,6 +469,7 @@ async fn run_pubgrub(
 fn filter_resolution(
     selected: Vec<(PubGrubPackage, Version)>,
     platform: &HashMap<PackageName, Version>,
+    virtuals: &Virtuals,
     observations: &SolveObservations,
 ) -> HashMap<PackageName, Version> {
     // Names PubGrub selected:
@@ -472,7 +491,7 @@ fn filter_resolution(
             },
 
             // Virtual packages have no artifact; a real provider satisfies them.
-            PubGrubPackage::Package(name) if observations.virtual_packages.contains(name) => {
+            PubGrubPackage::Package(name) if virtuals.has(name) => {
                 continue;
             },
 

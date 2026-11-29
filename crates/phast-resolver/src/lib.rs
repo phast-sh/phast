@@ -42,6 +42,7 @@ pub mod ranges;
 pub mod reporter;
 pub mod resolution;
 pub mod resolver;
+pub mod solve;
 
 pub use provider::{PackageMetadata, Provider};
 pub use resolution::Resolution;

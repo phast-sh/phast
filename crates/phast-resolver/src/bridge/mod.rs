@@ -13,7 +13,7 @@ pub mod virtual_registry;
 
 use crate::provider::PackageMetadata;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -23,14 +23,10 @@ use phast_version::Version;
 use tokio::sync::mpsc as async_mpsc;
 
 /// Facts the solve discovers as metadata streams in, recorded for `run_solve` to
-/// apply once PubGrub finishes. Shared between the dependency provider (which
-/// marks virtuals) and the dispatcher (which records replaces), since both run
-/// concurrently with the solve but the decisions are made after it.
+/// apply once PubGrub finishes. The dispatcher records them while the solve runs,
+/// and the decisions are made after it.
 #[derive(Default)]
 pub struct SolveObservations {
-    /// Packages confirmed absent from every registry: candidates for virtual
-    /// satisfaction via `provide`, and filtered from the final resolution.
-    pub virtual_packages: HashSet<PackageName>,
     /// Replaced package -> the packages that declare they replace it. A resolved
     /// package replaced by another resolved package is dropped from the output.
     pub replaced_by: HashMap<PackageName, Vec<PackageName>>,

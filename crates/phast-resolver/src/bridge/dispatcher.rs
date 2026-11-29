@@ -35,7 +35,7 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
     /// `registry` arrives already seeded, with the root's `[provide]` and `[replace]`
     /// for instance, and the dispatcher fills the rest lazily as real metadata flows
     /// through.
-    pub fn new(provider: P,  registry: VirtualRegistry, observations: SharedObservations) -> Self {
+    pub fn new(provider: P, registry: VirtualRegistry, observations: SharedObservations) -> Self {
         Self {
             provider,
             registry,
