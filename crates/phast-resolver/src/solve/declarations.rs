@@ -2,7 +2,7 @@
 
 use crate::provider::PackageMetadata;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use phast_core::package::PackageName;
@@ -21,10 +21,10 @@ pub struct Declarations {
 /// The declarations, indexed by name.
 #[derive(Default)]
 struct Entries {
-    /// Replaced name -> the packages that replace it.
-    replaced_by: HashMap<PackageName, Vec<PackageName>>,
     /// Provided name -> the packages that provide it.
     provided_by: HashMap<PackageName, Vec<PackageName>>,
+    /// Replaced name -> the packages that replace it.
+    replaced_by: HashMap<PackageName, Vec<PackageName>>,
 }
 
 impl Declarations {
@@ -49,15 +49,22 @@ impl Declarations {
         }
     }
 
+    /// The packages that provide `name`.
+    pub(crate) fn providers(&self, name: &PackageName) -> Vec<PackageName> {
+        let entries = self.entries.lock().unwrap();
+        entries.provided_by.get(name).cloned().unwrap_or_default()
+    }
+
     /// The packages that replace `name`.
     pub(crate) fn replacers(&self, name: &PackageName) -> Vec<PackageName> {
         let entries = self.entries.lock().unwrap();
         entries.replaced_by.get(name).cloned().unwrap_or_default()
     }
 
-    /// The packages that provide `name`.
-    pub(crate) fn providers(&self, name: &PackageName) -> Vec<PackageName> {
-        let entries = self.entries.lock().unwrap();
-        entries.provided_by.get(name).cloned().unwrap_or_default()
+    /// Whether one of `packages` replaces `name`.
+    pub(crate) fn is_replaced(&self, name: &PackageName, packages: &HashSet<&PackageName>) -> bool {
+        self.replacers(name)
+            .iter()
+            .any(|replacer| packages.contains(replacer))
     }
 }

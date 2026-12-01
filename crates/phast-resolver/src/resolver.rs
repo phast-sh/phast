@@ -21,7 +21,7 @@ use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::{Declarations, Virtuals};
+use crate::solve::{Declarations, Selection, Virtuals};
 
 use std::collections::{HashMap, HashSet};
 
@@ -179,12 +179,12 @@ pub async fn resolve(
             .into_iter()
             .filter(|(name, _)| !dev_package_names.contains(name))
             .collect();
-        let resolved = resolver
+        let packages = resolver
             .run(build_root_dependencies(prod_pairs, &prod_pins))
             .await?;
 
         return Ok(Resolution {
-            packages: resolved.packages,
+            packages,
             dev_package_names: HashSet::new(),
         });
     }
@@ -203,23 +203,21 @@ pub async fn resolve(
     let all_pairs: Vec<(PackageName, Constraint)> =
         prod_pairs.iter().cloned().chain(dev_pairs).collect();
 
-    let resolved = resolver
+    let packages = resolver
         .run(build_root_dependencies(all_pairs, &locked_pins))
         .await?;
     let prod_packages = resolver
         .run(build_root_dependencies(prod_pairs, &HashMap::new()))
-        .await?
-        .packages;
+        .await?;
 
-    let dev_package_names: HashSet<PackageName> = resolved
-        .packages
+    let dev_package_names: HashSet<PackageName> = packages
         .keys()
         .filter(|n| !prod_packages.contains_key(*n))
         .cloned()
         .collect();
 
     Ok(Resolution {
-        packages: resolved.packages,
+        packages,
         dev_package_names,
     })
 }
@@ -275,7 +273,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
     async fn run(
         &self,
         root_dependencies: pubgrub::Map<PubGrubPackage, Ranges<Version>>,
-    ) -> Result<Resolved, ResolveError> {
+    ) -> Result<HashMap<PackageName, Version>, ResolveError> {
         let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
@@ -321,88 +319,19 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
 
         // Keep only the packages to install, then verify that each root
         // requirement was found, or is provided or replaced by one of them.
-        let resolved = Resolved::new(
+        let packages = Selection::new(
             selected,
             &self.platform,
             &virtuals,
             &declarations,
         );
-        resolved.verify(&declared)?;
-
-        Ok(resolved)
-    }
-}
-
-/// What one solver pass produced.
-///
-/// `packages` is what gets installed. `satisfied_by` explains the names that are not
-/// in it but were still asked for: a virtual package carried by whatever provides it,
-/// or a package shadowed by whatever replaces it.
-struct Resolved {
-    /// The packages to install, once the raw selection has been filtered.
-    packages: HashMap<PackageName, Version>,
-    /// Which packages replace or provide each name, for the names not in `packages`.
-    declarations: Declarations,
-}
-
-#[rustfmt::skip]
-impl Resolved {
-    /// Filter the raw selection down to what installs.
-    fn new(
-        selected: Vec<(PubGrubPackage, Version)>,
-        platform: &HashMap<PackageName, Version>,
-        virtuals: &Virtuals,
-        declarations: &Declarations,
-    ) -> Self {
-        let packages = filter_resolution(
-            selected,
-            platform,
-            virtuals,
-            declarations,
-        );
-
-        Self {
-            packages,
-            declarations: declarations.clone(),
-        }
-    }
-
-    /// Fail when a declared requirement ended up with nothing behind it.
-    ///
-    /// When no source offers a package under that name, the solve is handed a synthetic
-    /// version so it can carry on, and the name is dropped from the result. That is what
-    /// lets `psr/log-implementation` resolve against whichever logger provides it, and it
-    /// is also what swallows a typo. The two are only distinguishable here, once every
-    /// `provide` and `replace` is known.
-    fn verify(&self, declared: &[PackageName]) -> Result<(), ResolveError> {
-        let unresolved: Vec<String> = declared
-            .iter()
-            .filter(|name| !self.packages.contains_key(*name))
-            .filter(|name| !self.is_satisfied(name))
-            .map(|name| name.as_str().to_owned())
-            .collect();
-
-        match unresolved.is_empty() {
-            true  => Ok(()),
-            false => Err(ResolveError::Unresolved(unresolved)),
-        }
-    }
-
-    /// Whether a package that provides or replaces `name` was itself selected.
-    ///
-    /// Declaring it is not enough: a provider nobody installed satisfies nothing.
-    fn is_satisfied(&self, name: &PackageName) -> bool {
-        self.declarations
-            .providers(name)
-            .into_iter()
-            .chain(self.declarations.replacers(name))
-            .any(|carrier| self.packages.contains_key(&carrier))
+        packages.verify(&declared)
     }
 }
 
 /// Run PubGrub on a blocking thread (it must not stall the async executor) and
 /// translate its errors into [`ResolveError`]. Returns the raw `(package, version)`
-/// selections, including root/platform/virtual entries that `filter_resolution` drops.
+/// selections, including root/platform/virtual entries that [`Selection::new`] drops.
 #[rustfmt::skip]
 async fn run_pubgrub(
     adapter: PubGrubAdapter,
@@ -435,56 +364,6 @@ async fn run_pubgrub(
             .into_iter()
             .collect(),
     )
-}
-
-/// Reduce PubGrub's raw selections to the packages to install: drop the synthetic
-/// root, platform packages, virtual packages, and any package replaced by another
-/// resolved package (it is provided by that replacer).
-#[rustfmt::skip]
-fn filter_resolution(
-    selected: Vec<(PubGrubPackage, Version)>,
-    platform: &HashMap<PackageName, Version>,
-    virtuals: &Virtuals,
-    declarations: &Declarations,
-) -> HashMap<PackageName, Version> {
-    // Names PubGrub selected:
-    // used to test whether a package's replacer is resolved.
-    let selected_names: HashSet<&PackageName> = selected
-        .iter()
-        .filter_map(|(package, _)| package_name(package))
-        .collect();
-
-    let mut resolved = HashMap::new();
-    for (package, version) in &selected {
-        let name = match package {
-            // The synthetic root is never installed.
-            PubGrubPackage::Root => continue,
-
-            // Platform packages (php, ext-*) are environment constraints, not installs.
-            PubGrubPackage::Package(name) if platform.contains_key(name) => {
-                continue;
-            },
-
-            // Virtual packages have no artifact; a real provider satisfies them.
-            PubGrubPackage::Package(name) if virtuals.has(name) => {
-                continue;
-            },
-
-            // Replaced by a co-resolved package, which provides it: don't install it.
-            PubGrubPackage::Package(name) if declarations
-                .replacers(name)
-                .iter()
-                .any(|replacer| selected_names.contains(replacer)) => {
-                continue;
-            },
-
-            // A real package to install.
-            PubGrubPackage::Package(name) => name.clone(),
-        };
-        resolved.insert(name, version.clone());
-    }
-
-    resolved
 }
 
 /// The synthetic version of the root package. Never appears in the output.
