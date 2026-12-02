@@ -596,6 +596,20 @@ async fn a_dependency_no_release_satisfies_is_a_conflict() {
 }
 
 #[tokio::test]
+async fn a_dependency_no_source_offers_is_unresolved() {
+    // a 1.0 requires ghost ^1.0, and nothing offers ghost or provides it.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/a",
+        stable(1, 0, 0),
+        vec![dependency("vendor/ghost", "^1.0")],
+    );
+
+    let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
+    assert!(matches!(result, Err(ResolveError::Unresolved(_))));
+}
+
+#[tokio::test]
 async fn two_root_requirements_that_cannot_both_hold_are_a_conflict() {
     // root requires a ^1.0 AND a ^2.0 simultaneously
     let mut provider = MemoryProvider::new();

@@ -4,16 +4,16 @@ use crate::provider::pubgrub::PubGrubPackage;
 use crate::resolver::ResolveError;
 use crate::solve::{Declarations, Virtuals};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use phast_core::package::PackageName;
+use phast_core::package::{PackageName, is_platform};
 use phast_version::Version;
 
 /// The solve's result, without the root, platform, virtual and replaced packages.
 pub struct Selection {
     /// The packages to install.
     packages: HashMap<PackageName, Version>,
-    /// Which packages replace or provide each name, for the names not in `packages`.
+    /// The `replace`, `provide` and `require` lists of each package.
     declarations: Declarations,
 }
 
@@ -61,33 +61,34 @@ impl Selection {
         }
     }
 
-    /// The packages to install, once every root requirement is found.
+    /// The packages to install, once every requirement is found.
     ///
-    /// The solve drops a name no registry offers from the result. That name is either a
-    /// virtual package, like `psr/log-implementation`, or a misspelled one. A selected
+    /// The solve drops a name not offered by any registry from the result. That name is
+    /// either a virtual package, like `psr/log-implementation`, or a misspelled one. A selected
     /// package that provides or replaces it means a virtual package. Without one, the
     /// requirement is unresolved, and `verify` fails with its name.
     #[rustfmt::skip]
     pub fn verify(self, root: &[PackageName]) -> Result<HashMap<PackageName, Version>, ResolveError> {
-        let unresolved: Vec<String> = root
+        // A package's platform requirements (php, ext-*, lib-*, composer-*)
+        // are checked against the environment, not here.
+        let required = self
+            .declarations
+            .required(&self.packages)
+            .into_iter()
+            .filter(|name| !is_platform(name.as_str()));
+
+        let unresolved: BTreeSet<String> = root
             .iter()
-            .filter(|name| !self.packages.contains_key(*name))
-            .filter(|name| !self.is_provided(name))
+            .cloned()
+            .chain(required)
+            .filter(|name| !self.packages.contains_key(name))
+            .filter(|name| !self.declarations.is_provided(name, &self.packages))
             .map(|name| name.as_str().to_owned())
             .collect();
 
         match unresolved.is_empty() {
             true  => Ok(self.packages),
-            false => Err(ResolveError::Unresolved(unresolved)),
+            false => Err(ResolveError::Unresolved(unresolved.into_iter().collect())),
         }
-    }
-
-    /// Whether a selected package provides or replaces `name`.
-    fn is_provided(&self, name: &PackageName) -> bool {
-        self.declarations
-            .providers(name)
-            .into_iter()
-            .chain(self.declarations.replacers(name))
-            .any(|carrier| self.packages.contains_key(&carrier))
     }
 }

@@ -287,19 +287,19 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .cloned()
             .collect();
 
-        // Facts the solve collects: the virtual packages, and which packages replace
-        // or provide each name. The checks after the solve read both.
         let virtuals = Virtuals::default();
-        let declarations = Declarations::default();
-
         // Seed the registry with the root's [provide]/[replace] before the solve; the
         // dispatcher fills the rest lazily from real metadata.
+        let registry = VirtualRegistry::new(&self.root_provides, virtuals.clone());
+        // Facts the solve collects: the virtual packages, and which packages replace
+        // or provide each name. The checks after the solve read both.
+        let declarations = Declarations::new(&self.root_provides);
+
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
-            VirtualRegistry::new(&self.root_provides, virtuals.clone()),
+            registry,
             declarations.clone(),
         );
-
         let task = tokio::spawn(dispatcher.run(bridge_rx));
 
         let adapter = PubGrubAdapter::new(

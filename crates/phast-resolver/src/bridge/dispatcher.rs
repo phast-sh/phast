@@ -24,7 +24,7 @@ pub struct Dispatcher<P> {
     provider: P,
     /// Virtual packages discovered during this solve and their provide index.
     registry: VirtualRegistry,
-    /// Which packages replace or provide each name.
+    /// The `replace`, `provide` and `require` lists of each package.
     declarations: Declarations,
 }
 
