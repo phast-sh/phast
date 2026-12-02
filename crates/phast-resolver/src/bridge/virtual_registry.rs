@@ -6,8 +6,9 @@
 //! what metadata) and is fed facts as the solve discovers them.
 
 use crate::provider::PackageMetadata;
+use crate::solve::Virtuals;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, Version};
@@ -18,8 +19,8 @@ use phast_version::{Constraint, NumericVersion, Version};
 /// from every provider, and the [`ProvideGraph`] of who provides what (real packages
 /// and the root). A name is virtual if either applies.
 pub struct VirtualRegistry {
-    /// Packages confirmed absent from every provider.
-    missing: HashSet<PackageName>,
+    /// Package names not offered by any registry, shared with the solver.
+    virtuals: Virtuals,
     /// Who provides each virtual package, and the synthesis built from it.
     provides: ProvideGraph,
 }
@@ -27,9 +28,9 @@ pub struct VirtualRegistry {
 impl VirtualRegistry {
     /// Create a registry seeded with the packages the root project provides or
     /// replaces (resolved to concrete versions); pass `&[]` for none.
-    pub fn new(root_provides: &[(PackageName, Version)]) -> Self {
+    pub fn new(root_provides: &[(PackageName, Version)], virtuals: Virtuals) -> Self {
         Self {
-            missing: HashSet::new(),
+            virtuals,
             provides: ProvideGraph::with_root_provides(root_provides),
         }
     }
@@ -37,12 +38,12 @@ impl VirtualRegistry {
     /// Whether `name` has no installable artifact: absent from every provider, or
     /// provided/replaced by the root.
     pub fn is_virtual(&self, name: &PackageName) -> bool {
-        self.missing.contains(name) || self.provides.is_root_provided(name)
+        self.virtuals.has(name) || self.provides.is_root_provided(name)
     }
 
     /// Record that `name` is absent from every provider.
     pub fn mark_absent(&mut self, name: PackageName) {
-        self.missing.insert(name);
+        self.virtuals.add(&name);
     }
 
     /// Record a real package's `provide` / `replace` declarations.
@@ -51,7 +52,11 @@ impl VirtualRegistry {
     }
 
     /// Synthetic versions a virtual package can resolve to, one per source.
+    ///
+    /// The solver treats `name` as virtual once it gets these, so `name` goes into
+    /// the shared set first.
     pub fn synthetic_versions(&mut self, name: &PackageName) -> Vec<Version> {
+        self.virtuals.add(name);
         self.provides.synthetic_versions(name)
     }
 

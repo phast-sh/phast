@@ -9,23 +9,23 @@
 //! before PubGrub asks for them.
 
 use crate::bridge::virtual_registry::VirtualRegistry;
-use crate::bridge::{BridgeReceiver, ProviderRequest, ProviderResponse, SharedObservations};
+use crate::bridge::{BridgeReceiver, ProviderRequest, ProviderResponse};
 use crate::provider::Provider;
+use crate::solve::Declarations;
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, Version};
 
 /// The async side of one solve: turns [`ProviderRequest`]s into [`ProviderResponse`]s,
-/// backed by the real provider and the per-solve `VirtualRegistry`, recording observations
-/// the resolver applies afterward.
+/// backed by the real provider and the per-solve `VirtualRegistry`, recording what each
+/// package declares for the checks after the solve.
 pub struct Dispatcher<P> {
     /// The provider that actually serves packages, whatever kind of source backs it.
     provider: P,
     /// Virtual packages discovered during this solve and their provide index.
     registry: VirtualRegistry,
-    /// Solve observations shared with the resolver, to which this contributes both
-    /// `replaced_by` and `provided_by`.
-    observations: SharedObservations,
+    /// The `replace`, `provide` and `require` lists of each package.
+    declarations: Declarations,
 }
 
 #[rustfmt::skip]
@@ -35,11 +35,11 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
     /// `registry` arrives already seeded, with the root's `[provide]` and `[replace]`
     /// for instance, and the dispatcher fills the rest lazily as real metadata flows
     /// through.
-    pub fn new(provider: P,  registry: VirtualRegistry, observations: SharedObservations) -> Self {
+    pub fn new(provider: P, registry: VirtualRegistry, declarations: Declarations) -> Self {
         Self {
             provider,
             registry,
-            observations,
+            declarations,
         }
     }
 
@@ -106,46 +106,11 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
 
         self.registry.record_provides(name, &meta.replace);
         self.registry.record_provides(name, &meta.provide);
+        self.declarations.add(name, version, &meta);
 
-        if !meta.replace.is_empty() { self.record_replaces(name, &meta.replace); }
-        if !meta.provide.is_empty() { self.record_provides(name, &meta.provide); }
         if !meta.require.is_empty() { self.prefetch_dependencies(&meta.require); }
 
         ProviderResponse::Metadata(meta)
-    }
-
-    /// Record into `observations` that `name` replaces each entry in `replace`,
-    /// so `run_solve` can drop a replaced package when this one is resolved.
-    fn record_replaces(&self, name: &PackageName, replace: &[(PackageName, Version)]) {
-        let mut observations = self
-            .observations
-            .lock()
-            .unwrap();
-
-        for (replaced, _) in replace {
-            observations
-                .replaced_by
-                .entry(replaced.clone())
-                .or_default()
-                .push(name.clone());
-        }
-    }
-
-    /// Record into `observations` that `name` provides each entry in `provide`, so the
-    /// post-solve check can tell a satisfied virtual package from a name nobody carries.
-    fn record_provides(&self, name: &PackageName, provide: &[(PackageName, Version)]) {
-        let mut observations = self
-            .observations
-            .lock()
-            .unwrap();
-
-        for (provided, _) in provide {
-            observations
-                .provided_by
-                .entry(provided.clone())
-                .or_default()
-                .push(name.clone());
-        }
     }
 
     /// Spawn a background task that prefetches metadata for `dependencies`.

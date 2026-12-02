@@ -9,17 +9,17 @@
 //! ## Virtual package support
 //!
 //! When no provider serves a package, the dispatcher returns `VirtualVersions`.
-//! The provider marks it virtual (in the shared observations) and assigns it the lowest
-//! possible priority so that real packages (and their `provide` declarations) are processed
-//! first. Each package is asked about as soon as it shows up, so a virtual one is ranked
-//! last from the start. Its versions aren't cached: they're rebuilt from the providers
-//! read so far, which by then includes every provider the real packages declared. If
-//! there are none, a placeholder version derived from the constraint range is returned
-//! so PubGrub never gets stuck on a virtual package.
+//! The dispatcher marks it virtual, and the adapter gives it the lowest possible priority
+//! so that real packages (and their `provide` declarations) are processed first. Each package
+//! is asked about as soon as it shows up, so a virtual one is ranked last from the start.
+//! Its versions aren't cached: they're rebuilt from the providers read so far, which by then
+//! includes every provider the real packages declared. If there are none, a placeholder version
+//! derived from the constraint range is returned so PubGrub never gets stuck on a virtual package.
 
-use crate::bridge::{BridgeSender, ProviderRequest, ProviderResponse, SharedObservations};
+use crate::bridge::{BridgeSender, ProviderRequest, ProviderResponse};
 use crate::ranges::{constraint_to_range, range_to_version};
 use crate::resolver::ResolveError;
+use crate::solve::Virtuals;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -48,10 +48,11 @@ pub struct PubGrubAdapter {
     /// A virtual package is never stored, since its list grows dynamically as more
     /// providers are read.
     versions_cache: Mutex<HashMap<PackageName, Vec<Version>>>,
-    /// Solve observations shared with the resolver and dispatcher. This provider
-    /// writes `virtual_packages` (those no provider serves) into it; the resolver
-    /// reads them, plus the dispatcher's `replaced_by`, to filter the final output.
-    observations: SharedObservations,
+    /// Package names not offered by any registry.
+    ///
+    /// The solver resolves these last, so it knows every real package, and what each
+    /// one provides, before it picks anything for a virtual one.
+    virtuals: Virtuals,
     /// Preferred versions from the existing lock file.
     ///
     /// When a preferred version satisfies the requested range, it is returned
@@ -74,7 +75,7 @@ impl PubGrubAdapter {
         platform: HashMap<PackageName, Version>,
         root_version: Version,
         root_deps: DependencyConstraints<PubGrubPackage, Ranges<Version>>,
-        observations: SharedObservations,
+        virtuals: Virtuals,
         preferences: HashMap<PackageName, Version>,
         conflicts: HashMap<PackageName, Ranges<Version>>,
     ) -> Self {
@@ -85,7 +86,7 @@ impl PubGrubAdapter {
             root_version,
             root_deps,
             versions_cache,
-            observations,
+            virtuals,
             preferences,
             conflicts,
         }
@@ -102,11 +103,8 @@ impl PubGrubAdapter {
             .contains_key(name);
 
         let virtual_package = self
-            .observations
-            .lock()
-            .unwrap()
-            .virtual_packages
-            .contains(name);
+            .virtuals
+            .has(name);
 
         cached_version || virtual_package
     }
@@ -141,14 +139,6 @@ impl PubGrubAdapter {
                 Ok(versions)
             }
             Ok(ProviderResponse::VirtualVersions(versions)) => {
-                // No provider serves it, so always mark it virtual: it must be filtered
-                // from the final resolution even when providers are already known.
-                self.observations
-                    .lock()
-                    .unwrap()
-                    .virtual_packages
-                    .insert(name.clone());
-
                 // Not cached, since the list grows as more packages are read, and the
                 // solver should get the latest one.
 
@@ -213,12 +203,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
 
                 // Virtual packages have the lowest priority so all real packages
                 // (and their `provide` declarations) are processed before we try to satisfy them.
-                if self.observations
-                    .lock()
-                    .unwrap()
-                    .virtual_packages
-                    .contains(name)
-                {
+                if self.virtuals.has(name) {
                     return Reverse(PRIORITY_VIRTUAL);
                 }
 
@@ -289,13 +274,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 // No provider serves the package. If it is now a known virtual,
                 // synthesize a placeholder version from the range so PubGrub can
                 // continue. The placeholder is filtered from the final resolution.
-                if self
-                    .observations
-                    .lock()
-                    .unwrap()
-                    .virtual_packages
-                    .contains(name)
-                {
+                if self.virtuals.has(name) {
                     return Ok(Some(range_to_version(range)));
                 }
 
