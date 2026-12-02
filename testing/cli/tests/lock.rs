@@ -252,6 +252,35 @@ async fn lock_fails_when_a_requirement_exists_nowhere() {
 }
 
 #[tokio::test]
+async fn lock_fails_when_a_transitive_requirement_exists_nowhere() {
+    let registry = MockRegistry::start().await;
+    registry
+        .mount(
+            "vendor/alpha",
+            &["1.0.0"],
+            json!({ "require": { "vendor/ghost": "^1.0" } }),
+        )
+        .await;
+    registry
+        .mount("vendor/dev-tool", &["2.0.0"], json!({}))
+        .await;
+
+    let project = project();
+
+    project
+        .cmd()
+        .args(["lock", "--registry-url", &registry.uri()])
+        .assert()
+        .failure()
+        .stderr(contains("'vendor/ghost' was not resolved"));
+
+    assert!(
+        !project.root().join("phast.lock").exists(),
+        "a lock was written without vendor/ghost",
+    );
+}
+
+#[tokio::test]
 async fn lock_fails_when_only_a_prerelease_version_exists() {
     let registry = MockRegistry::start().await;
     registry
