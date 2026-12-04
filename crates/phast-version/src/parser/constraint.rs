@@ -242,6 +242,7 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
 }
 
 /// Parse a wildcard constraint (`1.*` or `1.2.*`) into a `Constraint::Wildcard`.
+#[rustfmt::skip]
 fn parse_wildcard(input: &str) -> Result<Constraint, ConstraintError> {
     if input == "*" {
         return Ok(Constraint::Any);
