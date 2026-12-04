@@ -119,6 +119,45 @@ fn rejects_a_requirement_that_is_no_constraint() {
 }
 
 // ---------------------------------------------------------------------------
+// RequireSpec: reading an inline alias
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_inline_alias_names_the_branch_and_the_version_it_presents() {
+    assert_eq!(
+        "dev-develop as 5.0.9999".parse::<RequireSpec>().unwrap(),
+        RequireSpec::Aliased {
+            base: version("dev-develop"),
+            alias: version("5.0.9999"),
+            stability: Some(StabilityFlag::Implied(Stability::Dev)),
+        },
+    );
+}
+
+#[test]
+fn an_inline_alias_takes_the_stability_of_its_base() {
+    // A dev branch needs dev stability, alias or not, or the registry filters it out.
+    let spec = "dev-develop as 5.0.9999".parse::<RequireSpec>().unwrap();
+    assert_eq!(
+        spec.stability(),
+        Some(StabilityFlag::Implied(Stability::Dev)),
+    );
+}
+
+#[test]
+fn a_range_cannot_be_aliased() {
+    // A range names no single version to present as the alias.
+    assert!("^1.0 as 2.0.0".parse::<RequireSpec>().is_err());
+}
+
+#[test]
+fn a_version_cannot_be_aliased_as_itself() {
+    // It changes nothing, and the solve would drop the version it means to keep.
+    assert!("5.0.0 as 5.0.0".parse::<RequireSpec>().is_err());
+    assert!("dev-develop as dev-develop".parse::<RequireSpec>().is_err());
+}
+
+// ---------------------------------------------------------------------------
 // RequireSpec: resolving against the declaring package
 // ---------------------------------------------------------------------------
 

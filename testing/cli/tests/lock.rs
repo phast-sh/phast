@@ -80,6 +80,17 @@ const MANIFEST_PRERELEASE_ONLY: &str = indoc! {r#"
     "vendor/alpha-only" = "*"
 "#};
 
+/// A project installing vendor/module's develop branch, counted as 5.0.0.
+const MANIFEST_WITH_ALIAS: &str = indoc! {r#"
+    [package]
+    name = "acme/my-project"
+    type = "project"
+
+    [require]
+    "vendor/module"   = "dev-develop as 5.0.0"
+    "vendor/consumer" = "^1.0"
+"#};
+
 /// Refused by `secure-http` before any connection is made, so the test stays offline.
 /// A loopback host would be exempt, which is why the mock registry gets away with `http://`.
 const REFUSED_HOST: &str = "http://repo.example.invalid";
@@ -321,6 +332,43 @@ async fn lock_fails_for_any_constraint_form() {
             .failure()
             .stderr(contains("acme/not-real-xyz"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Installing a branch under an inline alias
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn lock_records_the_branch_behind_an_inline_alias() {
+    let registry = MockRegistry::start().await;
+    registry
+        .mount("vendor/module", &["5.0.0", "dev-develop"], json!({}))
+        .await;
+    registry
+        .mount(
+            "vendor/consumer",
+            &["1.0.0"],
+            json!({ "require": { "vendor/module": "^5.0" } }),
+        )
+        .await;
+
+    let project = Project::new().manifest(MANIFEST_WITH_ALIAS);
+
+    project
+        .cmd()
+        .args(["lock", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+    let lock = project.read("phast.lock");
+    assert!(lock.contains("version = \"dev-develop\""));
+
+    // A selective update pins vendor/module at the branch it was locked at.
+    project
+        .cmd()
+        .args(["update", "vendor/consumer"])
+        .args(["--registry-url", &registry.uri()])
+        .assert()
+        .success();
 }
 
 // ---------------------------------------------------------------------------

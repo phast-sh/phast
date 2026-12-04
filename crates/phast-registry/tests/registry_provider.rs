@@ -671,6 +671,43 @@ async fn a_self_version_requirement_resolves_to_the_package_version() {
 }
 
 #[tokio::test]
+async fn an_inline_alias_in_a_dependency_requires_only_the_alias() {
+    let server = MockServer::start().await;
+    discovery(&server, METADATA_URL).await;
+
+    // Only the project decides which branch gets installed. In a published package's
+    // require, the branch is ignored and the alias is the requirement.
+    serve(
+        &server,
+        "/p2/vendor/library.json",
+        json!({
+            "packages": {
+                "vendor/library": [{
+                    "version": "1.0.0",
+                    "require": { "monolog/monolog": "dev-main as 3.9.0" },
+                }]
+            }
+        }),
+    )
+    .await;
+    absent(&server, "/p2/vendor/library~dev.json").await;
+
+    let tmp = TempDir::new().unwrap();
+    let provider = provider(&server, tmp.path(), options());
+    let name = PackageName::new("vendor/library");
+    let version = parser::parse_version("1.0.0").unwrap();
+    let meta = provider.metadata(&name, &version).await.unwrap();
+
+    assert_eq!(
+        meta.require,
+        vec![(
+            PackageName::new("monolog/monolog"),
+            Constraint::Exact(parser::parse_version("3.9.0").unwrap()),
+        )],
+    );
+}
+
+#[tokio::test]
 async fn metadata_for_a_version_the_registry_never_published_is_an_error() {
     let server = MockServer::start().await;
     discovery(&server, METADATA_URL).await;

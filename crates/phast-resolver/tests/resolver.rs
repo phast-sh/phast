@@ -37,6 +37,15 @@ fn requirement(name: &str, constraint: &str) -> Requirement {
     }
 }
 
+/// A `[require]` entry on `name` written as an inline alias.
+fn alias(name: &str, spec: &str) -> Requirement {
+    Requirement {
+        name: package(name),
+        spec: spec.parse().unwrap(),
+        is_dev: false,
+    }
+}
+
 /// The same as a `[require-dev]` entry, which is what makes the solve two-pass.
 fn dev_requirement(name: &str, constraint: &str) -> Requirement {
     Requirement {
@@ -882,4 +891,78 @@ async fn a_pin_for_a_known_dev_package_is_dropped_from_a_production_solve() {
         names(unfiltered.packages.keys()),
         ["vendor/a", "vendor/tool"],
     );
+}
+
+// ---------------------------------------------------------------------------
+// Installing a branch under an inline alias
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[rustfmt::skip]
+async fn an_inline_alias_installs_the_branch_not_the_release() {
+    // vendor/module has a 5.0.0 release and a develop branch. The root wants the branch,
+    // counted as 5.0.0, and vendor/consumer requires ^5.0.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/module",
+        stable(5, 0, 0),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/module",
+        Version::Branch("develop".to_owned()),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/consumer",
+        stable(1, 0, 0),
+        vec![dependency("vendor/module", "^5.0")],
+    );
+
+    let solution = run(
+        provider,
+        vec![
+            alias("vendor/module", "dev-develop as 5.0.0"),
+            requirement("vendor/consumer", "^1.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(solution[&package("vendor/module")], Version::Branch("develop".to_owned()));
+    assert_eq!(solution[&package("vendor/consumer")], stable(1, 0, 0));
+}
+
+#[tokio::test]
+#[rustfmt::skip]
+async fn an_inline_alias_resolves_with_its_branch_locked() {
+    // A selective update pins every other package at its locked version, and the lock
+    // holds the branch, not the alias.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/module",
+        stable(5, 0, 0),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/module",
+        Version::Branch("develop".to_owned()),
+        vec![],
+    );
+
+    let result = resolution(
+        provider,
+        vec![alias("vendor/module", "dev-develop as 5.0.0")],
+        ResolveOptions {
+            locked_pins: HashMap::from([(
+                package("vendor/module"),
+                Version::Branch("develop".to_owned()),
+            )]),
+            ..ResolveOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.packages[&package("vendor/module")], Version::Branch("develop".to_owned()));
 }
