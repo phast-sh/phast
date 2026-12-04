@@ -153,7 +153,6 @@ impl RequireSpec {
 
     /// The stability the requirement asks for, written or implied.
     /// `self.version` never asks for one.
-    #[rustfmt::skip]
     pub fn stability(&self) -> Option<StabilityFlag> {
         match self {
             RequireSpec::Constraint { stability, .. } => *stability,
