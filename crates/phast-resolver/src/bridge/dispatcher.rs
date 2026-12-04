@@ -2,7 +2,7 @@
 //!
 //! A [`Dispatcher`] owns the async side of the bridge for one solve. It receives
 //! requests from the PubGrub thread, delegates to the provider or the
-//! `VirtualRegistry`, and sends responses back.
+//! `VirtualRegistry`, adds the root's inline aliases, and sends responses back.
 //!
 //! After each `Metadata` response the dispatcher fires a background prefetch for
 //! the package's declared dependencies so they are warm in the provider cache
@@ -11,7 +11,7 @@
 use crate::bridge::virtual_registry::VirtualRegistry;
 use crate::bridge::{BridgeReceiver, ProviderRequest, ProviderResponse};
 use crate::provider::Provider;
-use crate::solve::Declarations;
+use crate::solve::{Aliases, Declarations};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, Version};
@@ -24,6 +24,8 @@ pub struct Dispatcher<P> {
     provider: P,
     /// Virtual packages discovered during this solve and their provide index.
     registry: VirtualRegistry,
+    /// The root's inline aliases, offered as versions backed by their base.
+    aliases: Aliases,
     /// The `replace`, `provide` and `require` lists of each package.
     declarations: Declarations,
 }
@@ -35,10 +37,16 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
     /// `registry` arrives already seeded, with the root's `[provide]` and `[replace]`
     /// for instance, and the dispatcher fills the rest lazily as real metadata flows
     /// through.
-    pub fn new(provider: P, registry: VirtualRegistry, declarations: Declarations) -> Self {
+    pub fn new(
+        provider: P,
+        registry: VirtualRegistry,
+        aliases: Aliases,
+        declarations: Declarations,
+    ) -> Self {
         Self {
             provider,
             registry,
+            aliases,
             declarations,
         }
     }
@@ -69,7 +77,7 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
 
         match self.provider.versions(name).await {
             Ok(versions) if !versions.is_empty() => {
-                ProviderResponse::Versions(versions)
+                ProviderResponse::Versions(self.aliases.offer(name, versions))
             },
             Ok(_) => {
                 // No provider serves it:
@@ -93,7 +101,11 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
             return ProviderResponse::Metadata(self.registry.synthetic_metadata(name, version));
         }
 
-        let mut meta = match self.provider.metadata(name, version).await {
+        // For an alias, ask for the base it stands for.
+        let source  = self.aliases.source(name, version);
+        let fetched = self.provider.metadata(name, source).await;
+
+        let mut metadata = match fetched {
             Ok(m)  => m,
             Err(e) => return ProviderResponse::Err(format!("{e:#}")),
         };
@@ -101,16 +113,16 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
         // A package already has its own name, so it adds nothing listing itself under
         // `replace` or `provide`. It would count as replaced by itself and be dropped
         // from the result.
-        meta.replace.retain(|(replaced, _)| replaced != name);
-        meta.provide.retain(|(provided, _)| provided != name);
+        metadata.replace.retain(|(replaced, _)| replaced != name);
+        metadata.provide.retain(|(provided, _)| provided != name);
 
-        self.registry.record_provides(name, &meta.replace);
-        self.registry.record_provides(name, &meta.provide);
-        self.declarations.add(name, version, &meta);
+        self.registry.record_provides(name, &metadata.replace);
+        self.registry.record_provides(name, &metadata.provide);
+        self.declarations.add(name, version, &metadata);
 
-        if !meta.require.is_empty() { self.prefetch_dependencies(&meta.require); }
+        if !metadata.require.is_empty() { self.prefetch_dependencies(&metadata.require); }
 
-        ProviderResponse::Metadata(meta)
+        ProviderResponse::Metadata(metadata)
     }
 
     /// Spawn a background task that prefetches metadata for `dependencies`.

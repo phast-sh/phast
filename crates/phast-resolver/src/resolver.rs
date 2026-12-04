@@ -21,7 +21,7 @@ use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::{Declarations, Selection, Virtuals};
+use crate::solve::{Aliases, Declarations, Selection, Virtuals};
 
 use std::collections::{HashMap, HashSet};
 
@@ -144,8 +144,15 @@ pub async fn resolve(
         .chain(replace)
         .map(|(name, spec)| (name, spec.resolve(&version)))
         .collect();
-    let (prod_reqs, dev_reqs): (Vec<Requirement>, Vec<Requirement>) =
-        requirements.into_iter().partition(|r| !r.is_dev);
+
+    // The root's inline aliases, taken before the requirements split into prod and dev.
+    let aliases = Aliases::new(&requirements);
+    let (prod_reqs, dev_reqs): (
+        Vec<Requirement>,
+        Vec<Requirement>,
+    ) = requirements
+        .into_iter()
+        .partition(|r| !r.is_dev);
 
     // require/require-dev/conflict resolve their specs against the same root
     // version as replace/provide above, so `self.version` in the root binds to it.
@@ -157,18 +164,20 @@ pub async fn resolve(
         .into_iter()
         .map(|r| (r.name, r.spec.resolve(&version)))
         .collect();
-
     let conflicts: HashMap<PackageName, Ranges<Version>> = conflict
         .into_iter()
         .map(|(name, spec)| (name, constraint_to_range(&spec.resolve(&version))))
         .collect();
 
+    // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
+    //       built from the root manifest in one place instead of one by one above.
     let resolver = Resolver {
         provider,
         platform,
         preferences,
         conflicts,
         root_provides,
+        aliases,
     };
 
     if dev_pairs.is_empty() {
@@ -179,12 +188,10 @@ pub async fn resolve(
             .into_iter()
             .filter(|(name, _)| !dev_package_names.contains(name))
             .collect();
-        let packages = resolver
-            .run(build_root_dependencies(prod_pairs, &prod_pins))
-            .await?;
+        let prod_packages = resolver.run(prod_pairs, &prod_pins).await?;
 
         return Ok(Resolution {
-            packages,
+            packages: prod_packages,
             dev_package_names: HashSet::new(),
         });
     }
@@ -200,24 +207,23 @@ pub async fn resolve(
     // into the prod solver and corrupt the dev/prod split. Because pass 1 already
     // fetched metadata for every package, this pass incurs zero additional network I/O,
     // it is a pure CPU re-solve against the warm cache.
-    let all_pairs: Vec<(PackageName, Constraint)> =
-        prod_pairs.iter().cloned().chain(dev_pairs).collect();
+    let all_pairs: Vec<(PackageName, Constraint)> = prod_pairs
+        .iter()
+        .cloned()
+        .chain(dev_pairs)
+        .collect();
 
-    let packages = resolver
-        .run(build_root_dependencies(all_pairs, &locked_pins))
-        .await?;
-    let prod_packages = resolver
-        .run(build_root_dependencies(prod_pairs, &HashMap::new()))
-        .await?;
+    let all_packages  = resolver.run(all_pairs, &locked_pins).await?;
+    let prod_packages = resolver.run(prod_pairs, &HashMap::new()).await?;
 
-    let dev_package_names: HashSet<PackageName> = packages
+    let dev_package_names: HashSet<PackageName> = all_packages
         .keys()
-        .filter(|n| !prod_packages.contains_key(*n))
+        .filter(|name| !prod_packages.contains_key(*name))
         .cloned()
         .collect();
 
     Ok(Resolution {
-        packages,
+        packages: all_packages,
         dev_package_names,
     })
 }
@@ -261,19 +267,26 @@ struct Resolver<P> {
     conflicts: HashMap<PackageName, Ranges<Version>>,
     /// Packages the root provides/replaces, resolved to concrete versions.
     root_provides: Vec<(PackageName, Version)>,
+    /// The root's inline aliases.
+    aliases: Aliases,
 }
 
 impl<P: Provider + Clone + 'static> Resolver<P> {
-    /// Run the PubGrub solver once for `root_deps` and return the filtered
-    /// resolved package map.
+    /// Run the PubGrub solver once for `requirements`, with `pins` holding packages
+    /// at their locked versions, and return the filtered resolved package map.
     ///
-    /// Wires the bridge, dependency provider, and dispatcher together, runs the
-    /// solve, then filters the raw output down to the packages to install.
+    /// Wires the bridge, dependency provider, and dispatcher together, runs the solve,
+    /// then filters the raw output down to the packages to install.
     #[rustfmt::skip]
     async fn run(
         &self,
-        root_dependencies: pubgrub::Map<PubGrubPackage, Ranges<Version>>,
+        requirements: Vec<(PackageName, Constraint)>,
+        pins: &HashMap<PackageName, Version>,
     ) -> Result<HashMap<PackageName, Version>, ResolveError> {
+        // The lock holds an alias's branch, so pin the alias instead.
+        let pins = self.aliases.apply(pins);
+        let root_dependencies = build_root_dependencies(requirements, &pins);
+
         let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
@@ -298,6 +311,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
             registry,
+            self.aliases.clone(),
             declarations.clone(),
         );
         let task = tokio::spawn(dispatcher.run(bridge_rx));
@@ -317,7 +331,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         // PubGrub has finished; the dispatcher is no longer needed.
         task.abort();
 
-        // Keep only the packages to install, then verify that each root
+        // Keep only the packages to install, then verify that each
         // requirement was found, or is provided or replaced by one of them.
         let packages = Selection::new(
             selected,
@@ -325,7 +339,10 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             &virtuals,
             &declarations,
         );
-        packages.verify(&declared)
+        let packages = packages.verify(&declared)?;
+
+        // The lock records the branch an alias stands for, not the alias version.
+        Ok(self.aliases.restore(packages))
     }
 }
 

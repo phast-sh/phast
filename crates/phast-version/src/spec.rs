@@ -8,7 +8,7 @@
 //!   to a `Constraint` (those sections are ranges, not single versions).
 
 use crate::constraint::{Constraint, ConstraintError};
-use crate::parser::{implied_stability, parse_requirement, parse_version};
+use crate::parser::{implied_stability, parse_alias, parse_requirement, parse_version};
 use crate::stability::Stability;
 use crate::version::{Version, VersionError};
 
@@ -100,6 +100,16 @@ pub enum RequireSpec {
         /// stable versions. Honored only for root requirements.
         stability: Option<StabilityFlag>,
     },
+    /// `dev-develop as 5.0.9999`: install the `base` version, under the `alias` version,
+    /// so a requirement on `^5.0` matches it. Honored only for root requirements.
+    Aliased {
+        /// The version that gets installed, usually a branch.
+        base: Version,
+        /// The version it counts as while resolving.
+        alias: Version,
+        /// The stability `base` implies, so a dev branch isn't filtered out.
+        stability: Option<StabilityFlag>,
+    },
 }
 
 /// The stability a root requirement asks for, and how it asked.
@@ -137,6 +147,7 @@ impl RequireSpec {
         match self {
             RequireSpec::SelfVersion => Constraint::Exact(declaring.clone()),
             RequireSpec::Constraint { constraint, .. } => constraint.clone(),
+            RequireSpec::Aliased { alias, .. } => Constraint::Exact(alias.clone()),
         }
     }
 
@@ -146,29 +157,44 @@ impl RequireSpec {
         match self {
             RequireSpec::Constraint { stability, .. } => *stability,
             RequireSpec::SelfVersion => None,
+            RequireSpec::Aliased { stability, .. } => *stability,
         }
     }
 }
 
+#[rustfmt::skip]
 impl FromStr for RequireSpec {
     type Err = ConstraintError;
 
-    /// `self.version` maps to its variant; anything else parses as a constraint,
-    /// capturing any trailing `@stability` flag (`*` maps to `Constraint::Any`).
+    /// `self.version` maps to its variant, and `<base> as <alias>` to an alias;
+    /// anything else parses as a constraint, capturing any trailing `@stability`
+    /// flag (`*` maps to `Constraint::Any`).
     fn from_str(string: &str) -> Result<Self, Self::Err> {
         match string.trim() {
+            // `self.version`: the declaring package's own version.
             SELF_VERSION => Ok(RequireSpec::SelfVersion),
-            other => {
-                let (constraint, flag) = parse_requirement(other)?;
-                let stability = match flag {
-                    Some(s) => Some(StabilityFlag::Explicit(s)),
-                    None => implied_stability(other).map(StabilityFlag::Implied),
-                };
+
+            // `dev-develop as 5.0.9999`: install the branch, and count it as the version.
+            aliased if aliased.contains(" as ") => {
+                let (base, alias, stability) = parse_alias(aliased)?;
+                Ok(RequireSpec::Aliased {
+                    base,
+                    alias,
+                    stability: stability
+                        .map(StabilityFlag::Implied),
+                })
+            },
+
+            // `^2.0`, `^2.0@dev` or `dev-master`: a range, with the stability it asks for.
+            plain => {
+                let (constraint, stability) = parse_requirement(plain)?;
                 Ok(RequireSpec::Constraint {
                     constraint,
-                    stability,
+                    stability: stability
+                        .map(StabilityFlag::Explicit)
+                        .or_else(|| implied_stability(plain).map(StabilityFlag::Implied)),
                 })
-            }
+            },
         }
     }
 }
@@ -183,6 +209,8 @@ impl Display for RequireSpec {
                 => write!(f, "{constraint}@{}", s.as_str()),
             RequireSpec::Constraint { constraint, .. }
                 => write!(f, "{constraint}"),
+            RequireSpec::Aliased { base, alias, .. }
+                => write!(f, "{base} as {alias}"),
         }
     }
 }

@@ -105,16 +105,18 @@ impl OutdatedChecker {
             .with_manifest(base, manifest, options, on_warning)
             .await?;
 
-        // A `self.version` dependency is pinned to the local monorepo version, so
-        // it is not a candidate for "outdated" against a registry;
-        // skip those and keep the concrete constraints.
+        // A `self.version` dependency is pinned to the local monorepo version, and
+        // an inline alias to a branch the user chose, so neither has a newer release
+        // to report; skip those and keep the concrete constraints.
         let constraints = manifest
             .require
             .iter()
             .chain(manifest.require_dev.iter())
             .filter_map(|(name, spec)| match spec {
-                RequireSpec::Constraint { constraint, .. } => Some((name.clone(), constraint.clone())),
-                RequireSpec::SelfVersion => None,
+                RequireSpec::Constraint { constraint, .. }
+                   => Some((name.clone(), constraint.clone())),
+                RequireSpec::SelfVersion | RequireSpec::Aliased { .. }
+                   => None,
             })
             .collect();
 

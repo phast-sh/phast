@@ -231,11 +231,19 @@ impl MockPackage {
 }
 
 /// Expand a `major.minor.patch` version to the four-segment normalized form.
+#[rustfmt::skip]
 fn normalize(version: &str) -> String {
-    let mut segments: Vec<&str> = version.split('.').collect();
-    while segments.len() < 4 {
-        segments.push("0");
+    // Packagist leaves a branch as it is: `dev-develop`,
+    // not `dev-develop.0.0.0`.
+    if version.starts_with("dev-") {
+        return version.to_owned();
     }
+
+    let mut segments: Vec<&str> = version
+        .split('.')
+        .collect();
+    while segments.len() < 4 { segments.push("0"); }
+
     segments.join(".")
 }
 
