@@ -15,6 +15,7 @@
 use super::version::parse_version;
 
 use crate::constraint::{Constraint, ConstraintError, Op};
+use crate::spec::StabilityFlag;
 use crate::stability::Stability;
 use crate::version::{Version, VersionError};
 
@@ -83,24 +84,32 @@ pub fn parse_constraint(input: &str) -> Result<Constraint, ConstraintError> {
 }
 
 /// Parse a requirement value (a `require` / `require-dev` entry) into
-/// its constraint and any per-package `@stability` flag:
-/// - `^2.0@dev` yields `(Caret(2.0), Some(Dev))`
+/// its constraint and the stability it asks for:
+/// - `^2.0@dev` yields `(Caret(2.0), Some(Explicit(Dev)))`
+/// - `dev-master` yields `(Branch(master), Some(Implied(Dev)))`
 /// - `^2.0` yields `(Caret(2.0), None)`
 ///
 /// Same parse as [`parse_constraint`], but also returns the flag that
 /// `parse_constraint` discards (root requirements).
-pub fn parse_requirement(input: &str) -> Result<(Constraint, Option<Stability>), ConstraintError> {
-    let (_, min_stability) = split_stability_flag(input.trim());
-    Ok((parse_constraint(input)?, min_stability))
+#[rustfmt::skip]
+pub fn parse_requirement(input: &str) -> Result<(Constraint, Option<StabilityFlag>), ConstraintError> {
+    let (base, flag) = split_stability_flag(input.trim());
+
+    let stability = flag
+        .map(StabilityFlag::Explicit)
+        .or_else(|| implied_stability(base).map(StabilityFlag::Implied));
+
+    Ok((parse_constraint(input)?, stability))
 }
 
 /// Parse an inline alias, `dev-develop as 5.0.9999`, into the version that gets installed,
-/// the version it counts as, and the stability the first one implies.
+/// the version it counts as, and the stability of the first one: its `@flag` when written
+/// (`dev-develop@dev as 5.0.9999`), else the stability it implies.
 ///
 /// Each side has to be one version, so `^1.0 as 2.0.0` fails, and a version can't be
 /// aliased as itself.
 #[rustfmt::skip]
-pub fn parse_alias(input: &str) -> Result<(Version, Version, Option<Stability>), ConstraintError> {
+pub fn parse_alias(input: &str) -> Result<(Version, Version, Option<StabilityFlag>), ConstraintError> {
     let invalid = |e: VersionError| ConstraintError::Invalid(
         input.to_owned(),
         e.to_string(),
@@ -113,7 +122,7 @@ pub fn parse_alias(input: &str) -> Result<(Version, Version, Option<Stability>),
         ));
     };
 
-    let base = base.trim();
+    let (base, flag)  = split_stability_flag(base.trim());
     let base_version  = parse_version(base).map_err(invalid)?;
     let alias_version = parse_version(alias.trim()).map_err(invalid)?;
 
@@ -124,10 +133,14 @@ pub fn parse_alias(input: &str) -> Result<(Version, Version, Option<Stability>),
         ));
     }
 
+    let stability = flag
+        .map(StabilityFlag::Explicit)
+        .or_else(|| implied_stability(base).map(StabilityFlag::Implied));
+
     Ok((
         base_version,
         alias_version,
-        implied_stability(base),
+        stability,
     ))
 }
 

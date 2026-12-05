@@ -8,7 +8,7 @@
 //!   to a `Constraint` (those sections are ranges, not single versions).
 
 use crate::constraint::{Constraint, ConstraintError};
-use crate::parser::{implied_stability, parse_alias, parse_requirement, parse_version};
+use crate::parser::{parse_alias, parse_requirement, parse_version};
 use crate::stability::Stability;
 use crate::version::{Version, VersionError};
 
@@ -178,23 +178,13 @@ impl FromStr for RequireSpec {
             // `dev-develop as 5.0.9999`: install the branch, and count it as the version.
             aliased if aliased.contains(" as ") => {
                 let (base, alias, stability) = parse_alias(aliased)?;
-                Ok(RequireSpec::Aliased {
-                    base,
-                    alias,
-                    stability: stability
-                        .map(StabilityFlag::Implied),
-                })
+                Ok(RequireSpec::Aliased { base, alias, stability })
             },
 
             // `^2.0`, `^2.0@dev` or `dev-master`: a range, with the stability it asks for.
             plain => {
                 let (constraint, stability) = parse_requirement(plain)?;
-                Ok(RequireSpec::Constraint {
-                    constraint,
-                    stability: stability
-                        .map(StabilityFlag::Explicit)
-                        .or_else(|| implied_stability(plain).map(StabilityFlag::Implied)),
-                })
+                Ok(RequireSpec::Constraint { constraint, stability})
             },
         }
     }
