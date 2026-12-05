@@ -57,7 +57,7 @@ alias installs the branch and counts it as a version while resolving:
 - A release at the alias version is never installed in its place. If the branch doesn't
   exist, resolution fails.
 - Only your own manifests can alias: the root and its workspace members. In a package you
-  install, `"dev-main as 3.9.0"` just means `3.9.0`.
+  install, `"dev-main as 3.9.0"` just means `dev-main`.
 - Each side has to be one version. `^1.0 as 2.0.0` is refused, and so is a version aliased
   as itself.
 
