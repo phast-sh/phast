@@ -671,12 +671,12 @@ async fn a_self_version_requirement_resolves_to_the_package_version() {
 }
 
 #[tokio::test]
-async fn an_inline_alias_in_a_dependency_requires_only_the_alias() {
+async fn an_inline_alias_in_a_dependency_requires_only_the_branch() {
     let server = MockServer::start().await;
     discovery(&server, METADATA_URL).await;
 
-    // Only the project decides which branch gets installed. In a published package's
-    // require, the branch is ignored and the alias is the requirement.
+    // Only the project can present a branch as a version. In a published package's
+    // require, Phast drops the alias and requires the branch.
     serve(
         &server,
         "/p2/vendor/library.json",
@@ -702,7 +702,7 @@ async fn an_inline_alias_in_a_dependency_requires_only_the_alias() {
         meta.require,
         vec![(
             PackageName::new("monolog/monolog"),
-            Constraint::Exact(parser::parse_version("3.9.0").unwrap()),
+            Constraint::Exact(parser::parse_version("dev-main").unwrap()),
         )],
     );
 }

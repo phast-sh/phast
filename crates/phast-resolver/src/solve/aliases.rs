@@ -5,7 +5,7 @@ use crate::resolver::Requirement;
 use std::collections::HashMap;
 
 use phast_core::package::PackageName;
-use phast_version::{RequireSpec, Version};
+use phast_version::{Constraint, RequireSpec, Version};
 
 /// The root's inline aliases: install `base`, and count it as `alias` while solving.
 #[derive(Clone, Default)]
@@ -31,18 +31,16 @@ impl Aliases {
         Self { packages }
     }
 
-    /// `pins` with each base version swapped for its alias, before the solve.
+    /// The root's `requirements`, with each aliased package requiring its alias.
     ///
-    /// The lock holds the branch, while the root requires the alias, so a pin
-    /// left at the branch would rule out the very version the root asks for.
-    pub fn apply(&self, pins: &HashMap<PackageName, Version>) -> HashMap<PackageName, Version> {
-        pins.iter()
-            .map(|(name, version)| {
-                let version = match self.packages.get(name) {
-                    Some((base, alias)) if base == version => alias.clone(),
-                    _ => version.clone(),
-                };
-                (name.clone(), version)
+    /// Only the root can present a branch as a version, so the alias replaces
+    /// whatever else the root asks for on that package, a locked branch included.
+    pub fn apply(&self, requirements: Vec<(PackageName, Constraint)>) -> Vec<(PackageName, Constraint)> {
+        requirements
+            .into_iter()
+            .map(|(name, constraint)| match self.packages.get(&name) {
+                Some((_, alias)) => (name, Constraint::Exact(alias.clone())),
+                None             => (name, constraint),
             })
             .collect()
     }

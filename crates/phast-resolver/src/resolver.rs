@@ -228,19 +228,13 @@ pub async fn resolve(
     })
 }
 
-/// Build a PubGrub root dependency map from a list of `(name, constraint)` pairs
-/// and a set of locked pins injected as exact constraints.
+/// Build a PubGrub root dependency map from a list of `(name, constraint)` pairs.
 ///
-/// When the same package appears in both the requirement list and `locked_pins`,
-/// the ranges are intersected so the solver must satisfy both.
+/// When the same package appears more than once, the ranges are intersected so
+/// the solver must satisfy all of them.
 fn build_root_dependencies(
-    mut requirements: Vec<(PackageName, Constraint)>,
-    locked_pins: &HashMap<PackageName, Version>,
+    requirements: Vec<(PackageName, Constraint)>,
 ) -> pubgrub::Map<PubGrubPackage, Ranges<Version>> {
-    for (name, version) in locked_pins {
-        requirements.push((name.clone(), Constraint::Exact(version.clone())));
-    }
-
     let mut root_dependencies: pubgrub::Map<PubGrubPackage, Ranges<Version>> =
         pubgrub::Map::default();
 
@@ -283,10 +277,17 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         requirements: Vec<(PackageName, Constraint)>,
         pins: &HashMap<PackageName, Version>,
     ) -> Result<HashMap<PackageName, Version>, ResolveError> {
-        // The lock holds an alias's branch, so pin the alias instead.
-        let pins = self.aliases.apply(pins);
-        let root_dependencies = build_root_dependencies(requirements, &pins);
+        // A locked pin is one more requirement, on exactly the locked version.
+        let pins = pins
+            .iter()
+            .map(|(name, version)| (name.clone(), Constraint::Exact(version.clone())));
+        let requirements = requirements
+            .into_iter()
+            .chain(pins)
+            .collect();
+        let requirements = self.aliases.apply(requirements);
 
+        let root_dependencies = build_root_dependencies(requirements);
         let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
