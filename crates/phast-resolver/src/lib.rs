@@ -22,7 +22,7 @@
 //! network. Bridging them is why a solve runs on a blocking thread that exchanges
 //! messages with a tokio task, an approach borrowed from uv. Layered on top of that
 //! translation are the PHP-specific concerns PubGrub has no notion of: platform
-//! packages, stability filtering, and replace/provide aliasing.
+//! packages, stability filtering, and replace and provide.
 //!
 //! ## Key behaviors
 //!
@@ -34,6 +34,11 @@
 //!   of failing as unresolvable.
 //! - Conflicts: versions a `[conflict]` entry excludes are filtered out before a
 //!   candidate goes back to PubGrub, so an excluded version is never chosen.
+//! - Inline aliases: a root requirement like `dev-main as 3.9.0` installs the branch
+//!   and counts it as 3.9.0 while solving. The lock records the branch.
+//! - Missing requirements: after the solve, the resolver checks every requirement,
+//!   the root's and each selected package's. When no registry offers a package and
+//!   nothing selected provides or replaces it, the solve fails.
 //! - Lock file preferences: preferred versions from an existing lock file are fed to
 //!   PubGrub's `choose_version`, minimizing churn on re-resolution.
 
