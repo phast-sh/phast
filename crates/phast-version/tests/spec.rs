@@ -146,7 +146,9 @@ fn an_inline_alias_takes_the_stability_of_its_base() {
 
 #[test]
 fn an_inline_alias_keeps_a_stability_flag_on_its_branch() {
-    let spec = "dev-develop@dev as 5.0.9999".parse::<RequireSpec>().unwrap();
+    let spec = "dev-develop@dev as 5.0.9999"
+        .parse::<RequireSpec>()
+        .unwrap();
     assert_eq!(
         spec,
         RequireSpec::Aliased {
