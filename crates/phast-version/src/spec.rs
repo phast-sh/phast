@@ -143,11 +143,12 @@ impl StabilityFlag {
 impl RequireSpec {
     /// The concrete constraint this spec denotes for a package resolved at
     /// `declaring`: `self.version` becomes `== declaring`; a constraint is itself.
+    /// An inline alias requires its branch, since only the root can use the alias.
     pub fn resolve(&self, declaring: &Version) -> Constraint {
         match self {
             RequireSpec::SelfVersion => Constraint::Exact(declaring.clone()),
             RequireSpec::Constraint { constraint, .. } => constraint.clone(),
-            RequireSpec::Aliased { alias, .. } => Constraint::Exact(alias.clone()),
+            RequireSpec::Aliased { base, .. } => Constraint::Exact(base.clone()),
         }
     }
 

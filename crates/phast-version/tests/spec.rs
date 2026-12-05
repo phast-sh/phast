@@ -145,6 +145,18 @@ fn an_inline_alias_takes_the_stability_of_its_base() {
 }
 
 #[test]
+fn an_inline_alias_keeps_a_stability_flag_on_its_branch() {
+    assert_eq!(
+        "dev-develop@dev as 5.0.9999".parse::<RequireSpec>().unwrap(),
+        RequireSpec::Aliased {
+            base: version("dev-develop"),
+            alias: version("5.0.9999"),
+            stability: Some(StabilityFlag::Explicit(Stability::Dev)),
+        },
+    );
+}
+
+#[test]
 fn a_range_cannot_be_aliased() {
     // A range names no single version to present as the alias.
     assert!("^1.0 as 2.0.0".parse::<RequireSpec>().is_err());
