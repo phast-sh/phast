@@ -5,7 +5,7 @@ use phast_core::lock::phast::{DistType, PackageDef};
 use phast_core::package::PackageName;
 use phast_registry::provider::{Lockable, PathProvider};
 use phast_resolver::provider::Provider;
-use phast_version::parser::parse_version;
+use phast_version::parser::{parse_constraint, parse_version};
 
 use indoc::indoc;
 use tempfile::TempDir;
@@ -244,6 +244,30 @@ async fn a_package_with_no_version_outside_a_checkout_is_refused() {
 // ---------------------------------------------------------------------------
 // What the resolver is told
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_conflict_is_reported_with_its_constraint() {
+    let manifest = indoc! {r#"
+        [package]
+        name    = "pestphp/pest"
+        version = "4.7.8"
+
+        [conflict]
+        "phpunit/phpunit" = ">12.5.33"
+    "#};
+    let tmp = project(&[("pkg/phast.toml", manifest)]);
+
+    let provider = provider(&tmp);
+    let name = PackageName::new("pestphp/pest");
+    let version = parse_version("4.7.8").unwrap();
+    let meta = provider.metadata(&name, &version).await.unwrap();
+
+    let excluded = parse_constraint(">12.5.33").unwrap();
+    assert_eq!(
+        meta.conflict,
+        vec![(PackageName::new("phpunit/phpunit"), excluded)],
+    );
+}
 
 #[tokio::test]
 async fn replace_and_provide_specs_resolve_against_the_package_version() {
