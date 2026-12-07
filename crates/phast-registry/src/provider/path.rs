@@ -199,6 +199,7 @@ impl Provider for PathProvider {
             version: self.version.clone(),
             require,
             require_dev: vec![],
+            conflict: vec![],
             replace,
             provide,
         })

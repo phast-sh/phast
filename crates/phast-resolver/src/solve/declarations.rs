@@ -1,4 +1,4 @@
-//! The `replace`, `provide` and `require` lists from package metadata.
+//! The `conflict`, `replace`, `provide` and `require` lists from package metadata.
 
 use crate::provider::PackageMetadata;
 
@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use phast_core::package::PackageName;
-use phast_version::Version;
+use phast_version::{Constraint, Version};
 
-/// The `replace`, `provide` and `require` lists of each package, looked up by name.
+/// The `conflict`, `replace`, `provide` and `require` lists of each package, looked up by name.
 ///
 /// Entries use the name and version the solver asked for. The metadata can carry a
 /// different version: a path package always answers with the one in its manifest.
@@ -21,10 +21,12 @@ pub struct Declarations {
 /// The declarations, indexed by name.
 #[derive(Default)]
 struct Entries {
-    /// Provided name -> the packages that provide it.
-    provided_by: HashMap<PackageName, Vec<PackageName>>,
+    /// Excluded name -> the package versions that exclude it, and the versions they rule out.
+    excluded_by: HashMap<PackageName, Vec<(PackageName, Version, Constraint)>>,
     /// Replaced name -> the packages that replace it.
     replaced_by: HashMap<PackageName, Vec<PackageName>>,
+    /// Provided name -> the packages that provide it.
+    provided_by: HashMap<PackageName, Vec<PackageName>>,
     /// Required name -> the package versions that require it.
     required_by: HashMap<PackageName, Vec<(PackageName, Version)>>,
     /// Names the root provides or replaces.
@@ -44,22 +46,30 @@ impl Declarations {
         declarations
     }
 
-    /// Record what `name` at `version` replaces, provides and requires.
+    /// Record what `name` at `version` excludes, replaces, provides and requires.
     pub fn add(&self, name: &PackageName, version: &Version, meta: &PackageMetadata) {
         let mut entries = self.entries.lock().unwrap();
 
-        for (provided, _) in &meta.provide {
+        for (excluded, constraint) in &meta.conflict {
             entries
-                .provided_by
-                .entry(provided.clone())
+                .excluded_by
+                .entry(excluded.clone())
                 .or_default()
-                .push(name.clone());
+                .push((name.clone(), version.clone(), constraint.clone()));
         }
 
         for (replaced, _) in &meta.replace {
             entries
                 .replaced_by
                 .entry(replaced.clone())
+                .or_default()
+                .push(name.clone());
+        }
+
+        for (provided, _) in &meta.provide {
+            entries
+                .provided_by
+                .entry(provided.clone())
                 .or_default()
                 .push(name.clone());
         }

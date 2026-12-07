@@ -28,6 +28,7 @@ fn metadata(name: &str, at: &str, requires: &[&str]) -> PackageMetadata {
             .map(|required| (package(required), parse_constraint("^1.0").unwrap()))
             .collect(),
         require_dev: vec![],
+        conflict: vec![],
         replace: vec![],
         provide: vec![],
     }

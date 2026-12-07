@@ -147,6 +147,7 @@ impl Provider for InlineProvider {
             version: version.clone(),
             require: self.require.clone(),
             require_dev: vec![],
+            conflict: vec![],
             replace: vec![],
             provide: vec![],
         })

@@ -172,8 +172,9 @@ impl ProvideGraph {
             version: version.clone(),
             require,
             require_dev: vec![],
-            provide: vec![],
+            conflict: vec![],
             replace: vec![],
+            provide: vec![],
         }
     }
 }

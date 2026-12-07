@@ -635,6 +635,43 @@ async fn replace_and_provide_specs_resolve_to_the_package_version() {
 }
 
 #[tokio::test]
+async fn a_conflict_is_reported_with_its_constraint() {
+    let server = MockServer::start().await;
+    discovery(&server, METADATA_URL).await;
+
+    // pestphp/pest pins the one phpunit/phpunit release against which it was tested.
+    serve(
+        &server,
+        "/p2/pestphp/pest.json",
+        json!({
+            "packages": {
+                "pestphp/pest": [{
+                    "version": "4.7.8",
+                    "require": { "phpunit/phpunit": "^12.5.33" },
+                    "conflict": { "phpunit/phpunit": ">12.5.33" },
+                }]
+            }
+        }),
+    )
+    .await;
+    absent(&server, "/p2/pestphp/pest~dev.json").await;
+
+    let tmp = TempDir::new().unwrap();
+    let provider = provider(&server, tmp.path(), options());
+    let name = PackageName::new("pestphp/pest");
+    let version = parser::parse_version("4.7.8").unwrap();
+    let meta = provider.metadata(&name, &version).await.unwrap();
+
+    assert_eq!(
+        meta.conflict,
+        vec![(
+            PackageName::new("phpunit/phpunit"),
+            parser::parse_constraint(">12.5.33").unwrap(),
+        )],
+    );
+}
+
+#[tokio::test]
 async fn a_self_version_requirement_resolves_to_the_package_version() {
     let server = MockServer::start().await;
     discovery(&server, METADATA_URL).await;

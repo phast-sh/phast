@@ -142,8 +142,9 @@ impl Provider for MemoryProvider {
                 version: version.clone(),
                 require: entry.deps.clone(),
                 require_dev: vec![],
-                provide: entry.provide.clone(),
+                conflict: vec![],
                 replace: entry.replace.clone(),
+                provide: entry.provide.clone(),
             })
             .ok_or_else(|| {
                 anyhow::anyhow!("package {}@{} not found in memory provider", name, version)

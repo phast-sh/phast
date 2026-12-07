@@ -558,8 +558,9 @@ impl Provider for RegistryProvider {
             version: version.clone(),
             require: convert_dependency_map(&pkg.require, version)?,
             require_dev: convert_dependency_map(&pkg.require_dev, version)?,
-            provide,
+            conflict: convert_dependency_map(&pkg.conflict, version)?,
             replace,
+            provide,
         })
     }
 

@@ -329,6 +329,7 @@ impl Provider for VcsProvider {
             version: version.clone(),
             require,
             require_dev: vec![],
+            conflict: vec![],
             replace,
             provide,
         })
