@@ -305,11 +305,16 @@ impl Provider for VcsProvider {
             .manifest(&self.host)
             .await?;
 
-        // Resolve the ref's require/replace/provide specs against the resolved version,
+        // Resolve the ref's require/conflict/replace/provide specs against the resolved version,
         // so a git package's declarations are honored exactly like a registry one's.
 
         let require = manifest
             .require
+            .iter()
+            .map(|(n, s)| (n.clone(), s.resolve(version)))
+            .collect();
+        let conflict = manifest
+            .conflict
             .iter()
             .map(|(n, s)| (n.clone(), s.resolve(version)))
             .collect();
@@ -329,7 +334,7 @@ impl Provider for VcsProvider {
             version: version.clone(),
             require,
             require_dev: vec![],
-            conflict: vec![],
+            conflict,
             replace,
             provide,
         })

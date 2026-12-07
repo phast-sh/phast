@@ -8,7 +8,7 @@ use phast_registry::router::RegistryOptions;
 use phast_registry::vcs::Host;
 use phast_registry::vcs::github::GitHubHost;
 use phast_resolver::provider::Provider;
-use phast_version::parser::parse_version;
+use phast_version::parser::{parse_constraint, parse_version};
 use phast_version::{Constraint, Stability, Version};
 
 use indoc::indoc;
@@ -511,6 +511,28 @@ async fn metadata_reads_the_manifest_at_the_resolved_ref() {
         .unwrap();
     assert_eq!(meta.require.len(), 1);
     assert_eq!(meta.require[0].0.as_str(), "psr/log");
+}
+
+#[tokio::test]
+async fn a_conflict_is_reported_with_its_constraint() {
+    let server = MockServer::start().await;
+    let manifest = indoc! {r#"
+        {
+            "name": "pestphp/pest",
+            "conflict": { "phpunit/phpunit": ">12.5.33" }
+        }
+    "#};
+    let provider = discovered(&server, manifest, Stability::Stable).await;
+    let name = provider.name().clone();
+    let version = parse_version("1.0.0").unwrap();
+
+    // A git package states what it conflicts with exactly as a registry one would.
+    let meta = provider.metadata(&name, &version).await.unwrap();
+    let excluded = parse_constraint(">12.5.33").unwrap();
+    assert_eq!(
+        meta.conflict,
+        vec![(PackageName::new("phpunit/phpunit"), excluded)],
+    );
 }
 
 #[tokio::test]
