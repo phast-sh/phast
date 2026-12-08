@@ -13,9 +13,8 @@
 //! provider.add_package("monolog/monolog", v3.clone(), vec![
 //!     ("psr/log".into(), parse_constraint("^3.0").unwrap()),
 //! ]);
-//! provider.add_package_full("psr/log", v3.clone(), vec![], vec![
-//!     ("psr/log-implementation".into(), v3),
-//! ], vec![]);
+//! provider.add_package("psr/log", v3.clone(), vec![]);
+//! provider.add_provide("psr/log", &v3, "psr/log-implementation", v3.clone());
 //! ```
 
 use crate::provider::{PackageMetadata, Provider};
@@ -34,15 +33,16 @@ type NamedVersions = Vec<(PackageName, Version)>;
 /// One registered version of a package.
 struct VersionEntry {
     deps: Deps,
+    conflict: Deps,
     provide: NamedVersions,
     replace: NamedVersions,
 }
 
 /// In-memory [`Provider`] for use in tests and benchmarks.
 ///
-/// A fixture can express `require`, `provide` and `replace`, but never
-/// `require-dev`: metadata always comes back with an empty one, since a
-/// dependency's dev requirements are not resolved anyway.
+/// A fixture can express `require`, `conflict`, `provide` and `replace`, but never
+/// `require-dev`: metadata always comes back with an empty one, since a dependency's
+/// dev requirements are not resolved anyway.
 #[derive(Clone, Default)]
 pub struct MemoryProvider {
     packages: HashMap<PackageName, Vec<(Version, VersionEntry)>>,
@@ -54,24 +54,14 @@ impl MemoryProvider {
         Self::default()
     }
 
-    /// Register a version with its direct dependencies and no provide/replace.
+    /// Register a version with its direct dependencies.
+    ///
+    /// Its conflicts, replaces and provides start empty, and are declared one at a time.
     pub fn add_package(
         &mut self,
         name: impl Into<String>,
         version: Version,
         deps: Vec<(String, Constraint)>,
-    ) {
-        self.add_package_full(name, version, deps, vec![], vec![]);
-    }
-
-    /// Register a version with direct dependencies, provide declarations, and replace declarations.
-    pub fn add_package_full(
-        &mut self,
-        name: impl Into<String>,
-        version: Version,
-        deps: Vec<(String, Constraint)>,
-        provide: Vec<(String, Version)>,
-        replace: Vec<(String, Version)>,
     ) {
         let name = PackageName::new(name);
         let entry = VersionEntry {
@@ -79,19 +69,70 @@ impl MemoryProvider {
                 .into_iter()
                 .map(|(n, c)| (PackageName::new(n), c))
                 .collect(),
-            provide: provide
-                .into_iter()
-                .map(|(n, v)| (PackageName::new(n), v))
-                .collect(),
-            replace: replace
-                .into_iter()
-                .map(|(n, v)| (PackageName::new(n), v))
-                .collect(),
+            conflict: vec![],
+            provide: vec![],
+            replace: vec![],
         };
         self.packages
             .entry(name)
             .or_default()
             .push((version, entry));
+    }
+
+    /// Declare that `name` at `version` conflicts with `excluded` at `constraint`.
+    ///
+    /// Panics if `name` at `version` isn't registered yet, since that is a broken fixture.
+    pub fn add_conflict(
+        &mut self,
+        name: impl Into<String>,
+        version: &Version,
+        excluded: impl Into<String>,
+        constraint: Constraint,
+    ) {
+        self.entry(name, version)
+            .conflict
+            .push((PackageName::new(excluded), constraint));
+    }
+
+    /// Declare that `name` at `version` replaces `replaced` at `at`.
+    ///
+    /// Panics if `name` at `version` isn't registered yet, since that is a broken fixture.
+    pub fn add_replace(
+        &mut self,
+        name: impl Into<String>,
+        version: &Version,
+        replaced: impl Into<String>,
+        at: Version,
+    ) {
+        self.entry(name, version)
+            .replace
+            .push((PackageName::new(replaced), at));
+    }
+
+    /// Declare that `name` at `version` provides `provided` at `at`.
+    ///
+    /// Panics if `name` at `version` isn't registered yet, since that is a broken fixture.
+    pub fn add_provide(
+        &mut self,
+        name: impl Into<String>,
+        version: &Version,
+        provided: impl Into<String>,
+        at: Version,
+    ) {
+        self.entry(name, version)
+            .provide
+            .push((PackageName::new(provided), at));
+    }
+
+    /// The registered entry for `name` at `version`.
+    fn entry(&mut self, name: impl Into<String>, version: &Version) -> &mut VersionEntry {
+        let name = PackageName::new(name);
+        let (_, entry) = self
+            .packages
+            .get_mut(&name)
+            .and_then(|versions| versions.iter_mut().find(|(v, _)| v == version))
+            .unwrap_or_else(|| panic!("{name}@{version} is not registered"));
+        entry
     }
 }
 
@@ -99,6 +140,7 @@ impl Clone for VersionEntry {
     fn clone(&self) -> Self {
         Self {
             deps: self.deps.clone(),
+            conflict: self.conflict.clone(),
             provide: self.provide.clone(),
             replace: self.replace.clone(),
         }
@@ -142,7 +184,7 @@ impl Provider for MemoryProvider {
                 version: version.clone(),
                 require: entry.deps.clone(),
                 require_dev: vec![],
-                conflict: vec![],
+                conflict: entry.conflict.clone(),
                 replace: entry.replace.clone(),
                 provide: entry.provide.clone(),
             })

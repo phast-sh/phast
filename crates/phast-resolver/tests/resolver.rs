@@ -192,12 +192,12 @@ async fn a_provide_declaration_satisfies_a_virtual_requirement() {
         stable(1, 0, 0),
         vec![dependency("virtual/iface", "^1.0")],
     );
-    provider.add_package_full(
+    provider.add_package("vendor/provider", stable(1, 0, 0), vec![]);
+    provider.add_provide(
         "vendor/provider",
+        &stable(1, 0, 0),
+        "virtual/iface",
         stable(1, 0, 0),
-        vec![],
-        vec![("virtual/iface".to_owned(), stable(1, 0, 0))],
-        vec![],
     );
 
     let solution = run(
@@ -228,12 +228,12 @@ async fn a_replace_declaration_satisfies_a_requirement_for_the_replaced_package(
         stable(1, 0, 0),
         vec![dependency("vendor/old-api", "^1.0")],
     );
-    provider.add_package_full(
+    provider.add_package("vendor/new-impl", stable(1, 0, 0), vec![]);
+    provider.add_replace(
         "vendor/new-impl",
+        &stable(1, 0, 0),
+        "vendor/old-api",
         stable(1, 0, 0),
-        vec![],
-        vec![],
-        vec![("vendor/old-api".to_owned(), stable(1, 0, 0))],
     );
 
     let solution = run(
@@ -265,12 +265,12 @@ async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
         stable(1, 0, 0),
         vec![dependency("illuminate/auth", "^11.0")],
     );
-    provider.add_package_full(
+    provider.add_package("laravel/framework", stable(11, 0, 0), vec![]);
+    provider.add_replace(
         "laravel/framework",
+        &stable(11, 0, 0),
+        "illuminate/auth",
         stable(11, 0, 0),
-        vec![],
-        vec![],
-        vec![("illuminate/auth".to_owned(), stable(11, 0, 0))],
     );
 
     let solution = run(
@@ -292,12 +292,12 @@ async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
 #[tokio::test]
 async fn a_package_that_replaces_itself_still_resolves() {
     let mut provider = MemoryProvider::new();
-    provider.add_package_full(
+    provider.add_package("barryvdh/laravel-debugbar", stable(4, 4, 5), vec![]);
+    provider.add_replace(
+        "barryvdh/laravel-debugbar",
+        &stable(4, 4, 5),
         "barryvdh/laravel-debugbar",
         stable(4, 4, 5),
-        vec![],
-        vec![],
-        vec![("barryvdh/laravel-debugbar".to_owned(), stable(4, 4, 5))],
     );
 
     let solution = run(
@@ -317,12 +317,12 @@ async fn a_package_that_replaces_itself_still_resolves() {
 #[ignore = "fails while the version fetch in prioritize is commented out"]
 async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
     let mut provider = MemoryProvider::new();
-    provider.add_package_full(
+    provider.add_package("guzzlehttp/guzzle", stable(7, 16, 1), vec![]);
+    provider.add_provide(
         "guzzlehttp/guzzle",
-        stable(7, 16, 1),
-        vec![],
-        vec![("psr/http-client-implementation".to_owned(), stable(1, 0, 0))],
-        vec![],
+        &stable(7, 16, 1),
+        "psr/http-client-implementation",
+        stable(1, 0, 0),
     );
     provider.add_package(
         "openai-php/client",
@@ -337,15 +337,12 @@ async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
         stable(1, 3, 0),
         vec![dependency("php-http/discovery", "^1.19")],
     );
-    provider.add_package_full(
+    provider.add_package("php-http/discovery", stable(1, 20, 0), vec![]);
+    provider.add_provide(
         "php-http/discovery",
+        &stable(1, 20, 0),
+        "psr/http-client-implementation",
         stable(1, 20, 0),
-        vec![],
-        vec![(
-            "psr/http-client-implementation".to_owned(),
-            stable(1, 20, 0),
-        )],
-        vec![],
     );
 
     let solution = run(
