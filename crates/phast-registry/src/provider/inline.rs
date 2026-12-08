@@ -71,8 +71,8 @@ impl InlineProvider {
             .with_context(|| format!("inline package '{}' declares no version", package_name.as_str()))?;
         let version = parse_declared_version(version)
             .with_context(|| format!("invalid version for inline package '{}'", package_name.as_str()))?;
-        let require  = inline_constraints(package, "require", &version)?;
-        let conflict = inline_constraints(package, "conflict", &version)?;
+        let require  = inline_constraints(package, &version, "require")?;
+        let conflict = inline_constraints(package, &version, "conflict")?;
 
         let src = package
             .get("source");
@@ -173,14 +173,14 @@ impl Lockable for InlineProvider {
     }
 }
 
-/// Parse an inline package's `field` map, such as `require` or `conflict`. `version` is
-/// the package's own version, which `self.version` is replaced with.
+/// Parse an inline package's `section` map, such as `require` or `conflict`.
+/// `version` is the package's own version, which `self.version` is replaced with.
 fn inline_constraints(
     package: &JsonValue,
-    field: &str,
     version: &Version,
+    section: &str,
 ) -> anyhow::Result<Vec<(PackageName, Constraint)>> {
-    let Some(map) = package.get(field).and_then(JsonValue::as_object) else {
+    let Some(map) = package.get(section).and_then(JsonValue::as_object) else {
         return Ok(vec![]);
     };
 
@@ -188,7 +188,7 @@ fn inline_constraints(
         .map(|(name, constraint)| {
             let constraint = constraint
                 .as_str()
-                .with_context(|| format!("{field} constraint for '{name}' must be a string"))?;
+                .with_context(|| format!("{section} constraint for '{name}' must be a string"))?;
             convert_dependency(name, constraint, version)
         })
         .collect()
