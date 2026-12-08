@@ -583,6 +583,35 @@ async fn a_conflict_at_self_version_resolves_to_the_root_version() {
 }
 
 // ---------------------------------------------------------------------------
+// Versions a dependency forbids
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_dependency_conflict_keeps_the_versions_it_excludes() {
+    // Pest 4.7.8 is built against PHPUnit 12.5.33 and breaks on anything newer.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("phpunit/phpunit", stable(12, 5, 33), vec![]);
+    provider.add_package("phpunit/phpunit", stable(12, 5, 47), vec![]);
+    provider.add_package(
+        "pestphp/pest",
+        stable(4, 7, 8),
+        vec![dependency("phpunit/phpunit", "^12.5.33")],
+    );
+    provider.add_conflict(
+        "pestphp/pest",
+        &stable(4, 7, 8),
+        "phpunit/phpunit",
+        parse_constraint(">12.5.33").unwrap(),
+    );
+
+    let result = run(provider, vec![requirement("pestphp/pest", "^4.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("phpunit/phpunit")], stable(12, 5, 33));
+}
+
+// ---------------------------------------------------------------------------
 // Reporting a solve that cannot succeed
 // ---------------------------------------------------------------------------
 
