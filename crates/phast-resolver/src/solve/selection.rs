@@ -31,6 +31,7 @@ impl Selection {
             .filter_map(|(package, _)| match package {
                 PubGrubPackage::Package(name) => Some(name),
                 PubGrubPackage::Root          => None,
+                PubGrubPackage::Conflict(_)   => None,
             })
             .collect();
 
@@ -39,6 +40,9 @@ impl Selection {
             let name = match package {
                 // The synthetic root is never installed.
                 PubGrubPackage::Root => continue,
+
+                // A conflict rule only steers the solve. Nothing installs it.
+                PubGrubPackage::Conflict(_) => continue,
 
                 // Platform packages (php, ext-*) describe the environment. Nothing installs them.
                 PubGrubPackage::Package(name) if platform.contains_key(name) => continue,
