@@ -108,6 +108,11 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
             Err(e) => return ProviderResponse::Err(format!("{e:#}")),
         };
 
+        // The answer is about the version the solver asked for, even when an alias
+        // or a path package fetched it under another one.
+        metadata.name    = name.clone();
+        metadata.version = version.clone();
+
         // A package already has its own name, so it adds nothing listing itself under
         // `replace` or `provide`. It would count as replaced by itself and be dropped
         // from the result.
@@ -116,7 +121,7 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
 
         self.registry.record_provides(name, &metadata.replace);
         self.registry.record_provides(name, &metadata.provide);
-        self.relations.add(name, version, &metadata);
+        self.relations.add(&metadata);
 
         if !metadata.require.is_empty() { self.prefetch_dependencies(&metadata.require); }
 

@@ -37,9 +37,9 @@ impl Relations {
         }
     }
 
-    /// Add what `name` at `version` declares.
-    pub fn add(&self, name: &PackageName, version: &Version, metadata: &PackageMetadata) {
-        self.declarations.add(name, version, metadata);
+    /// Add what a package version declares.
+    pub fn add(&self, metadata: &PackageMetadata) {
+        self.declarations.add(metadata);
     }
 
     /// Mark `name` as virtual.

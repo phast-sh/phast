@@ -55,7 +55,7 @@ fn a_selected_package_requiring_a_missing_name_is_unresolved() {
     let dependent = metadata("vendor/a", "1.0.0", &["vendor/ghost"]);
 
     let relations = Relations::default();
-    relations.add(&dependent.name, &dependent.version, &dependent);
+    relations.add(&dependent);
 
     let result = selection(&[("vendor/a", "1.0.0")], &relations)
         .verify(&[package("vendor/a")]);
@@ -70,8 +70,8 @@ fn a_version_the_solve_did_not_keep_does_not_count() {
     let dropped = metadata("vendor/a", "2.0.0", &["vendor/ghost"]);
 
     let relations = Relations::default();
-    relations.add(&kept.name, &kept.version, &kept);
-    relations.add(&dropped.name, &dropped.version, &dropped);
+    relations.add(&kept);
+    relations.add(&dropped);
 
     let result = selection(&[("vendor/a", "1.0.0")], &relations)
         .verify(&[package("vendor/a")])
@@ -87,7 +87,7 @@ fn a_platform_requirement_is_not_checked() {
     let plugin = metadata("vendor/plugin", "1.0.0", &["composer-plugin-api"]);
 
     let relations = Relations::default();
-    relations.add(&plugin.name, &plugin.version, &plugin);
+    relations.add(&plugin);
 
     let result = selection(&[("vendor/plugin", "1.0.0")], &relations)
         .verify(&[package("vendor/plugin")]);
