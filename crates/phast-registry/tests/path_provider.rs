@@ -43,7 +43,7 @@ fn provider(tmp: &TempDir) -> PathProvider {
 fn refusal(base: &Path, rel: &str, declared_version: Option<&str>) -> String {
     match PathProvider::load(base, rel, declared_version) {
         Ok(_) => panic!("expected the package at {rel} to be refused"),
-        Err(error) => format!("{error:#}"),
+        Err(e) => format!("{e:#}"),
     }
 }
 
@@ -72,18 +72,18 @@ async fn a_phast_toml_package_is_read_from_disk() {
         [autoload.psr-4]
         "Acme\\LocalLib\\" = "src/"
     "#};
-    let tmp = project(&[("packages/local-lib/phast.toml", manifest)]);
+    let project = project(&[("packages/local-lib/phast.toml", manifest)]);
 
-    let provider = PathProvider::load(tmp.path(), "packages/local-lib", None).unwrap();
+    let provider = PathProvider::load(project.path(), "packages/local-lib", None).unwrap();
     let name = PackageName::new("acme/local-lib");
     assert_eq!(provider.name(), &name);
 
     let versions = provider.versions(&name).await.unwrap();
     assert_eq!(versions, vec![parse_version("1.2.3").unwrap()]);
 
-    let meta = provider.metadata(&name, &versions[0]).await.unwrap();
-    assert_eq!(meta.require.len(), 1);
-    assert_eq!(meta.require[0].0, PackageName::new("psr/log"));
+    let metadata = provider.metadata(&name, &versions[0]).await.unwrap();
+    assert_eq!(metadata.require.len(), 1);
+    assert_eq!(metadata.require[0].0, PackageName::new("psr/log"));
 }
 
 #[tokio::test]
@@ -97,9 +97,9 @@ async fn a_composer_json_package_is_read_the_same_way() {
             }
         }
     "#};
-    let tmp = project(&[("vendor-src/widget/composer.json", manifest)]);
+    let project = project(&[("vendor-src/widget/composer.json", manifest)]);
 
-    let provider = PathProvider::load(tmp.path(), "vendor-src/widget", None).unwrap();
+    let provider = PathProvider::load(project.path(), "vendor-src/widget", None).unwrap();
     let name = PackageName::new("acme/widget");
     assert_eq!(
         provider.versions(&name).await.unwrap(),
@@ -121,12 +121,12 @@ async fn phast_toml_is_preferred_over_composer_json() {
             "version": "1.0.0"
         }
     "#};
-    let tmp = project(&[
+    let project = project(&[
         ("pkg/phast.toml", phast_toml),
         ("pkg/composer.json", composer_json),
     ]);
 
-    let locked = locked(&provider(&tmp)).await;
+    let locked = locked(&provider(&project)).await;
     assert_eq!(locked.version, "9.9.9");
 }
 
@@ -151,11 +151,11 @@ async fn a_package_declaring_no_name_is_refused() {
         [package]
         version = "1.0.0"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
     // A path package is routed by the name it declares, so there is nothing to
     // pin it under.
-    let error = refusal(tmp.path(), "pkg", None);
+    let error = refusal(project.path(), "pkg", None);
     assert!(error.contains("declares no package name"), "{error}");
 }
 
@@ -165,11 +165,11 @@ async fn a_package_declaring_no_name_is_refused() {
 
 #[tokio::test]
 async fn a_version_pinned_by_the_source_wins_over_the_manifest() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
 
     // The manifest says 1.0.0 and the [sources] entry says 3.4.5. The pin wins,
     // so a project can hold a local checkout at a version it does not declare.
-    let provider = PathProvider::load(tmp.path(), "pkg", Some("3.4.5")).unwrap();
+    let provider = PathProvider::load(project.path(), "pkg", Some("3.4.5")).unwrap();
     let versions = provider.versions(&name()).await.unwrap();
     assert_eq!(versions, vec![parse_version("3.4.5").unwrap()]);
     assert_eq!(locked(&provider).await.version, "3.4.5");
@@ -181,9 +181,9 @@ async fn a_pinned_version_carries_a_package_that_declares_none() {
         [package]
         name = "acme/pkg"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
-    let provider = PathProvider::load(tmp.path(), "pkg", Some("2.0.0")).unwrap();
+    let provider = PathProvider::load(project.path(), "pkg", Some("2.0.0")).unwrap();
     assert_eq!(
         provider.versions(&name()).await.unwrap(),
         vec![parse_version("2.0.0").unwrap()],
@@ -192,17 +192,17 @@ async fn a_pinned_version_carries_a_package_that_declares_none() {
 
 #[tokio::test]
 async fn a_branch_may_be_pinned_as_the_version() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
 
-    let provider = PathProvider::load(tmp.path(), "pkg", Some("dev-main")).unwrap();
+    let provider = PathProvider::load(project.path(), "pkg", Some("dev-main")).unwrap();
     assert_eq!(locked(&provider).await.version, "dev-main");
 }
 
 #[tokio::test]
 async fn a_pinned_version_that_does_not_parse_is_refused() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
 
-    let error = refusal(tmp.path(), "pkg", Some("not a version"));
+    let error = refusal(project.path(), "pkg", Some("not a version"));
     assert!(error.contains("invalid version"), "{error}");
     assert!(error.contains("acme/pkg"), "{error}");
 }
@@ -213,14 +213,14 @@ async fn a_package_with_no_version_falls_back_to_the_checkout_branch() {
         [package]
         name = "acme/pkg"
     "#};
-    let tmp = project(&[
+    let project = project(&[
         ("pkg/phast.toml", manifest),
         (".git/HEAD", "ref: refs/heads/trunk\n"),
     ]);
 
     // How a version-less monorepo component is pinned at all: the branch of the
     // checkout that contains it becomes its version.
-    let provider = provider(&tmp);
+    let provider = provider(&project);
     assert_eq!(
         provider.versions(&name()).await.unwrap(),
         vec![parse_version("dev-trunk").unwrap()],
@@ -233,11 +233,11 @@ async fn a_package_with_no_version_outside_a_checkout_is_refused() {
         [package]
         name = "acme/pkg"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
     // No pin, no declared version and no branch to guess from leaves nothing to
     // resolve against, and a package cannot be locked unversioned.
-    let error = refusal(tmp.path(), "pkg", None);
+    let error = refusal(project.path(), "pkg", None);
     assert!(error.contains("declares no version"), "{error}");
 }
 
@@ -255,16 +255,18 @@ async fn a_conflict_is_reported_with_its_constraint() {
         [conflict]
         "phpunit/phpunit" = ">12.5.33"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
-    let provider = provider(&tmp);
+    let provider = provider(&project);
     let name = PackageName::new("pestphp/pest");
     let version = parse_version("4.7.8").unwrap();
-    let meta = provider.metadata(&name, &version).await.unwrap();
 
+    // A path package states what it conflicts with exactly as a registry one would.
+    let metadata = provider.metadata(&name, &version).await.unwrap();
+    // The range stays as written, so the solve knows which phpunit versions to keep out.
     let excluded = parse_constraint(">12.5.33").unwrap();
     assert_eq!(
-        meta.conflict,
+        metadata.conflict,
         vec![(PackageName::new("phpunit/phpunit"), excluded)],
     );
 }
@@ -282,20 +284,24 @@ async fn replace_and_provide_specs_resolve_against_the_package_version() {
         [provide]
         "virtual/iface" = "2.0.0"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
-    let provider = provider(&tmp);
+    let provider = provider(&project);
     let name = PackageName::new("acme/bundle");
     let version = parse_version("1.2.3").unwrap();
-    let meta = provider.metadata(&name, &version).await.unwrap();
 
+    // A path package states what it replaces and provides exactly as a registry one would.
+    let metadata = provider.metadata(&name, &version).await.unwrap();
     // `self.version` is the package's own version, and an exact spec is itself,
     // so a monorepo sibling pin lands the way a registry package's would.
     let replaced = parse_version("1.2.3").unwrap();
-    assert_eq!(meta.replace, vec![(PackageName::new("acme/old"), replaced)]);
+    assert_eq!(
+        metadata.replace,
+        vec![(PackageName::new("acme/old"), replaced)],
+    );
     let provided = parse_version("2.0.0").unwrap();
     assert_eq!(
-        meta.provide,
+        metadata.provide,
         vec![(PackageName::new("virtual/iface"), provided)],
     );
 }
@@ -310,23 +316,29 @@ async fn dev_requirements_are_never_offered() {
         [require-dev]
         "phpunit/phpunit" = "^10.0"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
     // An installed dependency's own dev requirements are not resolved, whoever
     // supplied it, so a local checkout does not drag its test tooling in.
-    let meta = provider(&tmp)
+    let metadata = provider(&project)
         .metadata(&name(), &parse_version("1.0.0").unwrap())
         .await
         .unwrap();
-    assert!(meta.require_dev.is_empty());
+    assert!(metadata.require_dev.is_empty());
 }
 
 #[tokio::test]
 async fn versions_are_empty_for_a_name_the_provider_does_not_serve() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
-    let other = PackageName::new("someone/else");
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let package = PackageName::new("someone/else");
 
-    assert!(provider(&tmp).versions(&other).await.unwrap().is_empty());
+    assert!(
+        provider(&project)
+            .versions(&package)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -335,8 +347,8 @@ async fn versions_are_empty_for_a_name_the_provider_does_not_serve() {
 
 #[tokio::test]
 async fn the_lock_entry_is_a_path_dist_rather_than_a_member() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
-    let locked = locked(&provider(&tmp)).await;
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let locked = locked(&provider(&project)).await;
 
     assert_eq!(locked.name, "acme/pkg");
     assert!(locked.path.is_none(), "path repo is not a workspace member");
@@ -353,11 +365,11 @@ async fn the_lock_entry_is_a_path_dist_rather_than_a_member() {
 
 #[tokio::test]
 async fn the_source_directory_is_recorded_as_the_source_declared_it() {
-    let tmp = project(&[("packages/nested/deep/phast.toml", PACKAGE_TOML)]);
+    let project = project(&[("packages/nested/deep/phast.toml", PACKAGE_TOML)]);
 
     // `dist.url` is read back relative to the project root when the symlink is
     // laid down, so it is stored exactly as written rather than canonicalized.
-    let provider = PathProvider::load(tmp.path(), "packages/nested/deep", None).unwrap();
+    let provider = PathProvider::load(project.path(), "packages/nested/deep", None).unwrap();
     let dist = locked(&provider).await.dist.unwrap();
     assert_eq!(dist.url, "packages/nested/deep");
 }
@@ -381,8 +393,8 @@ async fn the_manifest_fields_a_consumer_reads_are_carried_over() {
         [extra]
         branch-alias = { dev-main = "1.x-dev" }
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
-    let locked = locked(&provider(&tmp)).await;
+    let project = project(&[("pkg/phast.toml", manifest)]);
+    let locked = locked(&provider(&project)).await;
 
     assert_eq!(locked.package_type.as_deref(), Some("library"));
     assert_eq!(locked.description.as_deref(), Some("A local package"));
@@ -405,11 +417,11 @@ async fn a_version_string_is_normalized_the_way_a_registry_package_is() {
             "version": "2.0.0"
         }
     "#};
-    let tmp = project(&[("pkg/composer.json", manifest)]);
+    let project = project(&[("pkg/composer.json", manifest)]);
 
     // Parsed and rendered back rather than copied, which trims trailing zeros,
     // so a path package and a registry package name the same release alike.
-    assert_eq!(locked(&provider(&tmp)).await.version, "2.0");
+    assert_eq!(locked(&provider(&project)).await.version, "2.0");
 }
 
 #[tokio::test]
@@ -422,24 +434,30 @@ async fn dev_requirements_are_not_written_to_the_lock() {
         [require-dev]
         "phpunit/phpunit" = "^10.0"
     "#};
-    let tmp = project(&[("pkg/phast.toml", manifest)]);
+    let project = project(&[("pkg/phast.toml", manifest)]);
 
     // The entry describes an installed dependency, and nothing installs another
     // package's dev requirements.
-    assert!(locked(&provider(&tmp)).await.require_dev.entries.is_empty());
+    assert!(
+        locked(&provider(&project))
+            .await
+            .require_dev
+            .entries
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn locking_another_name_is_an_error() {
-    let tmp = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
-    let other = PackageName::new("someone/else");
+    let project = project(&[("pkg/phast.toml", PACKAGE_TOML)]);
+    let package = PackageName::new("someone/else");
     let version = parse_version("1.0.0").unwrap();
 
     // `versions` answers an unserved name with an empty list, but `lock` must not
     // hand back this package's entry under a name that was never asked for.
-    let error = match provider(&tmp).lock(&other, &version).await {
+    let error = match provider(&project).lock(&package, &version).await {
         Ok(_) => panic!("locking an unserved package must fail"),
-        Err(error) => error.to_string(),
+        Err(e) => e.to_string(),
     };
     assert!(error.contains("acme/pkg"), "got: {error}");
     assert!(error.contains("someone/else"), "got: {error}");
