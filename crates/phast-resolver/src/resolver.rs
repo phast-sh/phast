@@ -21,7 +21,7 @@ use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::{Aliases, Declarations, Selection, Virtuals};
+use crate::solve::{Aliases, Relations, Selection};
 
 use std::collections::{HashMap, HashSet};
 
@@ -171,6 +171,7 @@ pub async fn resolve(
 
     // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
     //       built from the root manifest in one place instead of one by one above.
+    let relations = Relations::new(&root_provides);
     let resolver = Resolver {
         provider,
         platform,
@@ -178,6 +179,7 @@ pub async fn resolve(
         conflicts,
         root_provides,
         aliases,
+        relations,
     };
 
     if dev_pairs.is_empty() {
@@ -263,6 +265,8 @@ struct Resolver<P> {
     root_provides: Vec<(PackageName, Version)>,
     /// The root's inline aliases.
     aliases: Aliases,
+    /// What each package conflicts with, replaces, provides and requires.
+    relations: Relations,
 }
 
 impl<P: Provider + Clone + 'static> Resolver<P> {
@@ -301,19 +305,18 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .cloned()
             .collect();
 
-        let virtuals = Virtuals::default();
-        // Seed the registry with the root's [provide]/[replace] before the solve; the
-        // dispatcher fills the rest lazily from real metadata.
-        let registry = VirtualRegistry::new(&self.root_provides, virtuals.clone());
-        // Facts the solve collects: the virtual packages, and which packages replace
-        // or provide each name. The checks after the solve read both.
-        let declarations = Declarations::new(&self.root_provides);
+        // Seed the registry with the root's [provide]/[replace] before the solve;
+        // the dispatcher fills the rest lazily from real metadata.
+        let registry = VirtualRegistry::new(
+            &self.root_provides,
+            self.relations.clone(),
+        );
 
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
             registry,
             self.aliases.clone(),
-            declarations.clone(),
+            self.relations.clone(),
         );
         let task = tokio::spawn(dispatcher.run(bridge_rx));
 
@@ -322,7 +325,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             self.platform.clone(),
             root_version.clone(),
             root_dependencies.into_iter().collect(),
-            virtuals.clone(),
+            self.relations.clone(),
             self.preferences.clone(),
             self.conflicts.clone(),
         );
@@ -337,8 +340,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         let packages = Selection::new(
             selected,
             &self.platform,
-            &virtuals,
-            &declarations,
+            &self.relations,
         );
         let packages = packages.verify(&declared)?;
 

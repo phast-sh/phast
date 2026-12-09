@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use phast_core::package::PackageName;
 use phast_resolver::provider::pubgrub::PubGrubPackage;
-use phast_resolver::solve::{Declarations, Selection, Virtuals};
+use phast_resolver::solve::{Relations, Selection};
 use phast_resolver::{PackageMetadata, ResolveError};
 use phast_version::Version;
 use phast_version::parser::{parse_constraint, parse_version};
@@ -36,13 +36,13 @@ fn metadata(name: &str, at: &str, requires: &[&str]) -> PackageMetadata {
 
 /// A selection of `picked`, as `(name, version)` pairs, with no platform packages
 /// and no virtual ones.
-fn selection(picked: &[(&str, &str)], declarations: &Declarations) -> Selection {
+fn selection(picked: &[(&str, &str)], relations: &Relations) -> Selection {
     let picked = picked
         .iter()
         .map(|(name, at)| (PubGrubPackage::Package(package(name)), version(at)))
         .collect();
 
-    Selection::new(picked, &HashMap::new(), &Virtuals::default(), declarations)
+    Selection::new(picked, &HashMap::new(), relations)
 }
 
 // ---------------------------------------------------------------------------
@@ -54,10 +54,10 @@ fn selection(picked: &[(&str, &str)], declarations: &Declarations) -> Selection 
 fn a_selected_package_requiring_a_missing_name_is_unresolved() {
     let dependent = metadata("vendor/a", "1.0.0", &["vendor/ghost"]);
 
-    let declarations = Declarations::default();
-    declarations.add(&dependent.name, &dependent.version, &dependent);
+    let relations = Relations::default();
+    relations.add(&dependent.name, &dependent.version, &dependent);
 
-    let result = selection(&[("vendor/a", "1.0.0")], &declarations)
+    let result = selection(&[("vendor/a", "1.0.0")], &relations)
         .verify(&[package("vendor/a")]);
 
     assert!(matches!(result, Err(ResolveError::Unresolved(names)) if names == ["vendor/ghost"]));
@@ -69,11 +69,11 @@ fn a_version_the_solve_did_not_keep_does_not_count() {
     let kept = metadata("vendor/a", "1.0.0", &[]);
     let dropped = metadata("vendor/a", "2.0.0", &["vendor/ghost"]);
 
-    let declarations = Declarations::default();
-    declarations.add(&kept.name, &kept.version, &kept);
-    declarations.add(&dropped.name, &dropped.version, &dropped);
+    let relations = Relations::default();
+    relations.add(&kept.name, &kept.version, &kept);
+    relations.add(&dropped.name, &dropped.version, &dropped);
 
-    let result = selection(&[("vendor/a", "1.0.0")], &declarations)
+    let result = selection(&[("vendor/a", "1.0.0")], &relations)
         .verify(&[package("vendor/a")])
         .unwrap();
 
@@ -86,10 +86,10 @@ fn a_platform_requirement_is_not_checked() {
     // No registry offers composer-plugin-api, and many plugins require it.
     let plugin = metadata("vendor/plugin", "1.0.0", &["composer-plugin-api"]);
 
-    let declarations = Declarations::default();
-    declarations.add(&plugin.name, &plugin.version, &plugin);
+    let relations = Relations::default();
+    relations.add(&plugin.name, &plugin.version, &plugin);
 
-    let result = selection(&[("vendor/plugin", "1.0.0")], &declarations)
+    let result = selection(&[("vendor/plugin", "1.0.0")], &relations)
         .verify(&[package("vendor/plugin")]);
 
     assert!(result.is_ok());

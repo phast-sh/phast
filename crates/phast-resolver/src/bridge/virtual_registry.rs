@@ -6,7 +6,7 @@
 //! what metadata) and is fed facts as the solve discovers them.
 
 use crate::provider::PackageMetadata;
-use crate::solve::Virtuals;
+use crate::solve::Relations;
 
 use std::collections::HashMap;
 
@@ -19,8 +19,8 @@ use phast_version::{Constraint, NumericVersion, Version};
 /// from every provider, and the [`ProvideGraph`] of who provides what (real packages
 /// and the root). A name is virtual if either applies.
 pub struct VirtualRegistry {
-    /// Package names not offered by any registry, shared with the solver.
-    virtuals: Virtuals,
+    /// What each package conflicts with, replaces, provides and requires.
+    relations: Relations,
     /// Who provides each virtual package, and the synthesis built from it.
     provides: ProvideGraph,
 }
@@ -28,9 +28,9 @@ pub struct VirtualRegistry {
 impl VirtualRegistry {
     /// Create a registry seeded with the packages the root project provides or
     /// replaces (resolved to concrete versions); pass `&[]` for none.
-    pub fn new(root_provides: &[(PackageName, Version)], virtuals: Virtuals) -> Self {
+    pub fn new(root_provides: &[(PackageName, Version)], relations: Relations) -> Self {
         Self {
-            virtuals,
+            relations,
             provides: ProvideGraph::with_root_provides(root_provides),
         }
     }
@@ -38,12 +38,7 @@ impl VirtualRegistry {
     /// Whether `name` has no installable artifact: absent from every provider, or
     /// provided/replaced by the root.
     pub fn is_virtual(&self, name: &PackageName) -> bool {
-        self.virtuals.has(name) || self.provides.is_root_provided(name)
-    }
-
-    /// Record that `name` is absent from every provider.
-    pub fn mark_absent(&mut self, name: PackageName) {
-        self.virtuals.add(&name);
+        self.relations.is_virtual(name) || self.provides.is_root_provided(name)
     }
 
     /// Record a real package's `provide` / `replace` declarations.
@@ -56,7 +51,7 @@ impl VirtualRegistry {
     /// The solver treats `name` as virtual once it gets these, so `name` goes into
     /// the shared set first.
     pub fn synthetic_versions(&mut self, name: &PackageName) -> Vec<Version> {
-        self.virtuals.add(name);
+        self.relations.add_virtual(name);
         self.provides.synthetic_versions(name)
     }
 

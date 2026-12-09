@@ -2,7 +2,7 @@
 
 use crate::provider::pubgrub::PubGrubPackage;
 use crate::resolver::ResolveError;
-use crate::solve::{Declarations, Virtuals};
+use crate::solve::Relations;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -13,8 +13,8 @@ use phast_version::Version;
 pub struct Selection {
     /// The packages to install.
     packages: HashMap<PackageName, Version>,
-    /// The `replace`, `provide` and `require` lists of each package.
-    declarations: Declarations,
+    /// What each package conflicts with, replaces, provides and requires.
+    relations: Relations,
 }
 
 impl Selection {
@@ -23,8 +23,7 @@ impl Selection {
     pub fn new(
         picked: Vec<(PubGrubPackage, Version)>,
         platform: &HashMap<PackageName, Version>,
-        virtuals: &Virtuals,
-        declarations: &Declarations,
+        relations: &Relations,
     ) -> Self {
         let picked_names: HashSet<&PackageName> = picked
             .iter()
@@ -48,10 +47,10 @@ impl Selection {
                 PubGrubPackage::Package(name) if platform.contains_key(name) => continue,
 
                 // Virtual packages have nothing to install. A real package provides them.
-                PubGrubPackage::Package(name) if virtuals.has(name) => continue,
+                PubGrubPackage::Package(name) if relations.is_virtual(name) => continue,
 
                 // A package that was also picked replaces this one, so install that one instead.
-                PubGrubPackage::Package(name) if declarations.is_replaced(name, &picked_names) => continue,
+                PubGrubPackage::Package(name) if relations.is_replaced(name, &picked_names) => continue,
 
                 // Everything else is a real package to install.
                 PubGrubPackage::Package(name) => name.clone(),
@@ -61,7 +60,7 @@ impl Selection {
 
         Self {
             packages,
-            declarations: declarations.clone(),
+            relations: relations.clone(),
         }
     }
 
@@ -76,7 +75,7 @@ impl Selection {
         // A package's platform requirements (php, ext-*, lib-*, composer-*)
         // are checked against the environment, not here.
         let required = self
-            .declarations
+            .relations
             .required(&self.packages)
             .into_iter()
             .filter(|name| !is_platform(name.as_str()));
@@ -86,7 +85,7 @@ impl Selection {
             .cloned()
             .chain(required)
             .filter(|name| !self.packages.contains_key(name))
-            .filter(|name| !self.declarations.is_provided(name, &self.packages))
+            .filter(|name| !self.relations.is_provided(name, &self.packages))
             .map(|name| name.as_str().to_owned())
             .collect();
 
