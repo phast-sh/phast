@@ -387,8 +387,8 @@ async fn run_pubgrub(
 /// The synthetic version of the root package. Never appears in the output.
 ///
 /// Used as the PubGrub root's version, and as the fallback the root's
-/// `[provide]`/`[replace]` specs resolve against when the manifest declares no
-/// version of its own.
+/// `[provide]`/`[replace]` specs resolve against when the manifest declares
+/// no version of its own.
 fn synthetic_root_version() -> Version {
     Version::Numeric(NumericVersion {
         segments: [0, 0, 0, 0],
@@ -398,10 +398,11 @@ fn synthetic_root_version() -> Version {
     })
 }
 
-/// The real package name of a PubGrub package, or `None` for the synthetic root.
+/// The real package name of a PubGrub package, or `None` for the root and
+/// conflict rules.
 fn package_name(package: &PubGrubPackage) -> Option<&PackageName> {
     match package {
         PubGrubPackage::Package(name) => Some(name),
-        PubGrubPackage::Root => None,
+        PubGrubPackage::Root | PubGrubPackage::Conflict(_) => None,
     }
 }

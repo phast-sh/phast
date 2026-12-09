@@ -182,10 +182,10 @@ fn collect_named_dep_sources(
 ) {
     match tree {
         DerivationTree::External(External::FromDependencyOf(pkg, pkg_range, dep, dep_range)) => {
-            let dep_name = package_label(dep).to_string();
             let requirer = format_requirer(pkg, pkg_range);
+            let label = package_label(dep);
             let range = format_range(dep_range);
-            output.push((dep_name, ConstraintSource { requirer, range }));
+            output.push((label, ConstraintSource { requirer, range }));
         }
         DerivationTree::Derived(derived) => {
             collect_named_dep_sources(&derived.cause1, output);
@@ -196,17 +196,20 @@ fn collect_named_dep_sources(
 }
 
 /// Convert a single `External` node to a `Conflict`, if applicable.
+#[rustfmt::skip]
 fn conflict_from_external(
     ext: &External<PubGrubPackage, Ranges<Version>, String>,
 ) -> Option<Conflict> {
     match ext {
         External::NoVersions(package, range) => {
-            let package = package_label(package).to_string();
+            let label = package_label(package);
             if *range == Ranges::full() {
-                Some(Conflict::NotFound { package })
+                Some(Conflict::NotFound {
+                    package: label,
+                })
             } else {
                 Some(Conflict::NoMatch {
-                    package,
+                    package: label,
                     range: format_range(range),
                 })
             }
@@ -230,14 +233,16 @@ fn conflict_from_external(
             if !matches!(package, PubGrubPackage::Root) {
                 return None;
             }
+
+            let label = package_label(dependency);
             if *dependency_range == Ranges::empty() {
                 Some(Conflict::NoMatch {
-                    package: package_label(dependency).to_string(),
+                    package: label,
                     range: "your project's requirements".to_string(),
                 })
             } else {
                 Some(Conflict::NoMatch {
-                    package: package_label(dependency).to_string(),
+                    package: label,
                     range: format_range(dependency_range),
                 })
             }
@@ -245,11 +250,12 @@ fn conflict_from_external(
     }
 }
 
-/// Display a package as `"your project"` (root) or its name.
-fn package_label(package: &PubGrubPackage) -> &str {
+/// Display a package as `"your project"` (root), its name, or the conflict rule it stands for.
+fn package_label(package: &PubGrubPackage) -> String {
     match package {
-        PubGrubPackage::Root => ROOT_PKG_LABEL,
-        PubGrubPackage::Package(name) => name.as_str(),
+        PubGrubPackage::Root => ROOT_PKG_LABEL.to_string(),
+        PubGrubPackage::Package(name) => name.to_string(),
+        PubGrubPackage::Conflict(rule) => rule.to_string(),
     }
 }
 
@@ -261,6 +267,7 @@ fn package_label(package: &PubGrubPackage) -> &str {
 fn format_requirer(package: &PubGrubPackage, range: &Ranges<Version>) -> String {
     match package {
         PubGrubPackage::Root => ROOT_PKG_LABEL.to_string(),
+        PubGrubPackage::Conflict(rule) => rule.to_string(),
         PubGrubPackage::Package(name) => {
             if *range == Ranges::full() {
                 name.as_str().to_string()

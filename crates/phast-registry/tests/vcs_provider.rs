@@ -8,7 +8,7 @@ use phast_registry::router::RegistryOptions;
 use phast_registry::vcs::Host;
 use phast_registry::vcs::github::GitHubHost;
 use phast_resolver::provider::Provider;
-use phast_version::parser::parse_version;
+use phast_version::parser::{parse_constraint, parse_version};
 use phast_version::{Constraint, Stability, Version};
 
 use indoc::indoc;
@@ -140,7 +140,7 @@ async fn pinned(server: &MockServer, manifest: &str, reference: GitRef) -> VcsPr
 fn refusal<T>(outcome: anyhow::Result<T>) -> String {
     match outcome {
         Ok(_) => panic!("expected the call to fail"),
-        Err(error) => format!("{error:#}"),
+        Err(e) => format!("{e:#}"),
     }
 }
 
@@ -211,9 +211,9 @@ async fn a_repository_with_no_tags_or_branches_offers_no_versions() {
 async fn versions_are_empty_for_a_name_the_provider_does_not_serve() {
     let server = MockServer::start().await;
     let provider = discovered(&server, MANIFEST, Stability::Stable).await;
-    let other = PackageName::new("someone/else");
+    let package = PackageName::new("someone/else");
 
-    assert!(provider.versions(&other).await.unwrap().is_empty());
+    assert!(provider.versions(&package).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -505,12 +505,35 @@ async fn metadata_reads_the_manifest_at_the_resolved_ref() {
     let provider = discovered(&server, MANIFEST, Stability::Stable).await;
     let name = provider.name().clone();
 
-    let meta = provider
+    let metadata = provider
         .metadata(&name, &parse_version("1.0.0").unwrap())
         .await
         .unwrap();
-    assert_eq!(meta.require.len(), 1);
-    assert_eq!(meta.require[0].0.as_str(), "psr/log");
+    assert_eq!(metadata.require.len(), 1);
+    assert_eq!(metadata.require[0].0.as_str(), "psr/log");
+}
+
+#[tokio::test]
+async fn a_conflict_is_reported_with_its_constraint() {
+    let server = MockServer::start().await;
+    let manifest = indoc! {r#"
+        {
+            "name": "pestphp/pest",
+            "conflict": { "phpunit/phpunit": ">12.5.33" }
+        }
+    "#};
+    let provider = discovered(&server, manifest, Stability::Stable).await;
+    let name = provider.name().clone();
+    let version = parse_version("1.0.0").unwrap();
+
+    // A git package states what it conflicts with exactly as a registry one would.
+    let metadata = provider.metadata(&name, &version).await.unwrap();
+    // The range stays as written, so the solve knows which phpunit versions to keep out.
+    let excluded = parse_constraint(">12.5.33").unwrap();
+    assert_eq!(
+        metadata.conflict,
+        vec![(PackageName::new("phpunit/phpunit"), excluded)],
+    );
 }
 
 #[tokio::test]
@@ -529,13 +552,13 @@ async fn replace_and_provide_specs_resolve_against_the_resolved_version() {
 
     // Both sentinels resolve to the version the ref surfaced as, so a git package
     // states what it replaces and provides exactly as a registry one would.
-    let meta = provider.metadata(&name, &version).await.unwrap();
+    let metadata = provider.metadata(&name, &version).await.unwrap();
     assert_eq!(
-        meta.replace,
+        metadata.replace,
         vec![(PackageName::new("acme/old"), version.clone())],
     );
     assert_eq!(
-        meta.provide,
+        metadata.provide,
         vec![(PackageName::new("psr/log-implementation"), version)],
     );
 }
@@ -553,11 +576,11 @@ async fn dev_requirements_are_never_offered() {
 
     // An installed dependency's own dev requirements are not resolved, whichever
     // kind of source supplied it.
-    let meta = provider
+    let metadata = provider
         .metadata(provider.name(), &parse_version("1.0.0").unwrap())
         .await
         .unwrap();
-    assert!(meta.require_dev.is_empty());
+    assert!(metadata.require_dev.is_empty());
 }
 
 #[tokio::test]
@@ -565,14 +588,16 @@ async fn a_version_no_ref_surfaced_is_an_error() {
     let server = MockServer::start().await;
     let provider = discovered(&server, MANIFEST, Stability::Stable).await;
     let name = provider.name().clone();
-    let absent = parse_version("9.9.9").unwrap();
+    let version = parse_version("9.9.9").unwrap();
 
     // Both entry points look the version up among the candidates computed at
     // construction, so neither goes to the host for a ref that was never offered.
     assert!(
-        refusal(provider.metadata(&name, &absent).await).contains("no ref of acme/widget matches"),
+        refusal(provider.metadata(&name, &version).await).contains("no ref of acme/widget matches"),
     );
-    assert!(refusal(provider.lock(&name, &absent).await).contains("no ref of acme/widget matches"));
+    assert!(
+        refusal(provider.lock(&name, &version).await).contains("no ref of acme/widget matches"),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -682,10 +707,10 @@ async fn a_missing_commit_date_does_not_fail_the_lock() {
 async fn locking_another_name_is_an_error() {
     let server = MockServer::start().await;
     let provider = discovered(&server, MANIFEST, Stability::Stable).await;
-    let other = PackageName::new("someone/else");
+    let package = PackageName::new("someone/else");
     let version = parse_version("1.0.0").unwrap();
 
-    let error = refusal(provider.lock(&other, &version).await);
+    let error = refusal(provider.lock(&package, &version).await);
     assert!(error.contains("acme/widget"), "got: {error}");
     assert!(error.contains("someone/else"), "got: {error}");
 }

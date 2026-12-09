@@ -36,6 +36,8 @@ pub struct PackageMetadata {
     pub require: Vec<(PackageName, Constraint)>,
     /// Development-only dependencies: package name paired with its parsed constraint.
     pub require_dev: Vec<(PackageName, Constraint)>,
+    /// Packages this version conflicts with: package name paired with the versions it rules out.
+    pub conflict: Vec<(PackageName, Constraint)>,
     /// Packages this version replaces: package name paired with the replaced version.
     pub replace: Vec<(PackageName, Version)>,
     /// Virtual packages this version provides: package name paired with the provided version.

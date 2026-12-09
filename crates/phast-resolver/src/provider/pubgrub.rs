@@ -19,7 +19,7 @@
 use crate::bridge::{BridgeSender, ProviderRequest, ProviderResponse};
 use crate::ranges::{constraint_to_range, range_to_version};
 use crate::resolver::ResolveError;
-use crate::solve::Virtuals;
+use crate::solve::{ConflictRule, Virtuals};
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -225,7 +225,10 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 };
 
                 Reverse(priority)
-            }
+            },
+            PubGrubPackage::Conflict(_) => {
+                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+            },
         }
     }
 
@@ -243,9 +246,10 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
         range: &Ranges<Version>,
     ) -> Result<Option<Version>, ResolveError> {
         match package {
-            PubGrubPackage::Root => Ok(range
-                .contains(&self.root_version)
-                .then(|| self.root_version.clone())),
+            PubGrubPackage::Root => {
+                let version = &self.root_version;
+                Ok(range.contains(version).then(|| version.clone()))
+            },
             PubGrubPackage::Package(name) => {
                 if let Some(v) = self.platform.get(name) {
                     return Ok(range.contains(v).then(|| v.clone()));
@@ -279,7 +283,10 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 }
 
                 Ok(None)
-            }
+            },
+            PubGrubPackage::Conflict(_) => {
+                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+            },
         }
     }
 
@@ -294,7 +301,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
         match package {
             PubGrubPackage::Root if version == &self.root_version => {
                 Ok(Dependencies::Available(by_name(self.root_deps.clone())))
-            }
+            },
             PubGrubPackage::Root => {
                 Ok(Dependencies::Unavailable("unknown root version".into()))
             },
@@ -335,7 +342,10 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                     });
 
                 Ok(Dependencies::Available(by_name(constraints)))
-            }
+            },
+            PubGrubPackage::Conflict(_) => {
+                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+            },
         }
     }
 }
@@ -368,6 +378,8 @@ pub enum PubGrubPackage {
     Root,
     /// A real package, whatever source serves it.
     Package(PackageName),
+    /// A rule that keeps two packages from being installed together.
+    Conflict(ConflictRule),
 }
 
 impl Display for PubGrubPackage {
@@ -375,6 +387,7 @@ impl Display for PubGrubPackage {
         match self {
             PubGrubPackage::Root => write!(f, "<root>"),
             PubGrubPackage::Package(name) => write!(f, "{}", name),
+            PubGrubPackage::Conflict(rule) => write!(f, "{}", rule),
         }
     }
 }
