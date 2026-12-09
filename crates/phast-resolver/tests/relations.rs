@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use phast_core::package::PackageName;
-use phast_resolver::provider::pubgrub::PubGrubPackage;
-use phast_resolver::solve::{Relations, Selection};
+use phast_resolver::solve::Relations;
 use phast_resolver::{PackageMetadata, ResolveError};
 use phast_version::Version;
 use phast_version::parser::{parse_constraint, parse_version};
@@ -34,19 +33,48 @@ fn metadata(name: &str, at: &str, requires: &[&str]) -> PackageMetadata {
     }
 }
 
-/// A selection of `picked`, as `(name, version)` pairs, with no platform packages
-/// and no virtual ones.
-fn selection(picked: &[(&str, &str)], relations: &Relations) -> Selection {
-    let picked = picked
+/// The packages the solver picked, from `(name, version)` pairs.
+fn picked(packages: &[(&str, &str)]) -> HashMap<PackageName, Version> {
+    packages
         .iter()
-        .map(|(name, at)| (PubGrubPackage::Package(package(name)), version(at)))
-        .collect();
-
-    Selection::new(picked, &HashMap::new(), relations)
+        .map(|(name, at)| (package(name), version(at)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
-// Which requirements a selected package has to meet
+// Which picked packages are kept
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_replaced_package_is_left_out() {
+    let mut replacer = metadata("vendor/new", "1.0.0", &[]);
+    replacer.replace = vec![(package("vendor/old"), version("1.0.0"))];
+
+    let relations = Relations::default();
+    relations.add(&replacer);
+
+    // Both were picked, but vendor/new replaces vendor/old, so only vendor/new is installed.
+    let both = picked(&[("vendor/new", "1.0.0"), ("vendor/old", "1.0.0")]);
+    let kept = relations.select(both, &[]).unwrap();
+
+    assert_eq!(kept, picked(&[("vendor/new", "1.0.0")]));
+}
+
+#[test]
+fn a_virtual_package_is_left_out() {
+    let relations = Relations::default();
+    relations.add_virtual(&package("psr/log-implementation"));
+
+    // A virtual package has nothing to install, whatever version the solver gave it.
+    let kept = relations
+        .select(picked(&[("psr/log-implementation", "1.0.0")]), &[])
+        .unwrap();
+
+    assert!(kept.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Which requirements a kept package has to meet
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -57,8 +85,8 @@ fn a_selected_package_requiring_a_missing_name_is_unresolved() {
     let relations = Relations::default();
     relations.add(&dependent);
 
-    let result = selection(&[("vendor/a", "1.0.0")], &relations)
-        .verify(&[package("vendor/a")]);
+    let result = relations
+        .select(picked(&[("vendor/a", "1.0.0")]), &[package("vendor/a")]);
 
     assert!(matches!(result, Err(ResolveError::Unresolved(names)) if names == ["vendor/ghost"]));
 }
@@ -73,8 +101,8 @@ fn a_version_the_solve_did_not_keep_does_not_count() {
     relations.add(&kept);
     relations.add(&dropped);
 
-    let result = selection(&[("vendor/a", "1.0.0")], &relations)
-        .verify(&[package("vendor/a")])
+    let result = relations
+        .select(picked(&[("vendor/a", "1.0.0")]), &[package("vendor/a")])
         .unwrap();
 
     assert_eq!(result[&package("vendor/a")], version("1.0.0"));
@@ -89,8 +117,8 @@ fn a_platform_requirement_is_not_checked() {
     let relations = Relations::default();
     relations.add(&plugin);
 
-    let result = selection(&[("vendor/plugin", "1.0.0")], &relations)
-        .verify(&[package("vendor/plugin")]);
+    let result = relations
+        .select(picked(&[("vendor/plugin", "1.0.0")]), &[package("vendor/plugin")]);
 
     assert!(result.is_ok());
 }

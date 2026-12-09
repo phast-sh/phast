@@ -10,10 +10,11 @@ use declarations::Declarations;
 use virtuals::Virtuals;
 
 use crate::provider::PackageMetadata;
+use crate::resolver::ResolveError;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use phast_core::package::PackageName;
+use phast_core::package::{PackageName, is_platform};
 use phast_version::Version;
 
 /// The relations added so far.
@@ -52,18 +53,43 @@ impl Relations {
         self.virtuals.has(name)
     }
 
-    /// Whether one of `packages` replaces `name`.
-    pub fn is_replaced(&self, name: &PackageName, packages: &HashSet<&PackageName>) -> bool {
-        self.declarations.is_replaced(name, packages)
-    }
+    /// The packages to install from `picked`, or the names still missing.
+    ///
+    /// Virtual packages and replaced ones are left out. Every name `root` asks for,
+    /// and every name a kept package requires, then has to be kept or provided by
+    /// a kept package.
+    pub fn select(&self, picked: HashMap<PackageName, Version>, root: &[PackageName]) -> Result<HashMap<PackageName, Version>, ResolveError> {
+        let picked_names: HashSet<&PackageName> = picked.keys().collect();
 
-    /// Whether the root, or one of `packages`, provides or replaces `name`.
-    pub fn is_provided(&self, name: &PackageName, packages: &HashMap<PackageName, Version>) -> bool {
-        self.declarations.is_provided(name, packages)
-    }
+        let packages: HashMap<PackageName, Version> = picked
+            .iter()
+            // Virtual packages have nothing to install. A real package provides them.
+            .filter(|(name, _)| !self.virtuals.has(name))
+            // A package that was also picked replaces this one, so install that one instead.
+            .filter(|(name, _)| !self.declarations.is_replaced(name, &picked_names))
+            .map(|(name, version)| (name.clone(), version.clone()))
+            .collect();
 
-    /// The names that `packages` require, each package at its version in `packages`.
-    pub fn required(&self, packages: &HashMap<PackageName, Version>) -> Vec<PackageName> {
-        self.declarations.required(packages)
+        // A package's platform requirements (php, ext-*, lib-*, composer-*)
+        // are checked against the environment, not here.
+        let required = self
+            .declarations
+            .required(&packages)
+            .into_iter()
+            .filter(|name| !is_platform(name.as_str()));
+
+        let unresolved: BTreeSet<String> = root
+            .iter()
+            .cloned()
+            .chain(required)
+            .filter(|name| !packages.contains_key(name))
+            .filter(|name| !self.declarations.is_provided(name, &packages))
+            .map(|name| name.as_str().to_owned())
+            .collect();
+
+        match unresolved.is_empty() {
+            true  => Ok(packages),
+            false => Err(ResolveError::Unresolved(unresolved.into_iter().collect())),
+        }
     }
 }
