@@ -2,12 +2,8 @@
 
 pub mod aliases;
 pub mod conflicts;
-pub mod declarations;
-pub mod selection;
-pub mod virtuals;
+pub mod relations;
 
 pub use aliases::Aliases;
 pub use conflicts::ConflictRule;
-pub use declarations::Declarations;
-pub use selection::Selection;
-pub use virtuals::Virtuals;
+pub use relations::Relations;

@@ -9,9 +9,6 @@ use phast_core::package::PackageName;
 use phast_version::{Constraint, Version};
 
 /// The `conflict`, `replace`, `provide` and `require` lists of each package, looked up by name.
-///
-/// Entries use the name and version the solver asked for. The metadata can carry a
-/// different version: a path package always answers with the one in its manifest.
 #[derive(Clone, Default)]
 pub struct Declarations {
     /// Behind one lock, so every clone sees the same entries.
@@ -46,11 +43,18 @@ impl Declarations {
         declarations
     }
 
-    /// Record what `name` at `version` excludes, replaces, provides and requires.
-    pub fn add(&self, name: &PackageName, version: &Version, meta: &PackageMetadata) {
-        let mut entries = self.entries.lock().unwrap();
+    /// Record what a package version excludes, replaces, provides and requires.
+    #[rustfmt::skip]
+    pub fn add(&self, metadata: &PackageMetadata) {
+        let name    = &metadata.name;
+        let version = &metadata.version;
 
-        for (excluded, constraint) in &meta.conflict {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap();
+
+        for (excluded, constraint) in &metadata.conflict {
             entries
                 .excluded_by
                 .entry(excluded.clone())
@@ -58,7 +62,7 @@ impl Declarations {
                 .push((name.clone(), version.clone(), constraint.clone()));
         }
 
-        for (replaced, _) in &meta.replace {
+        for (replaced, _) in &metadata.replace {
             entries
                 .replaced_by
                 .entry(replaced.clone())
@@ -66,7 +70,7 @@ impl Declarations {
                 .push(name.clone());
         }
 
-        for (provided, _) in &meta.provide {
+        for (provided, _) in &metadata.provide {
             entries
                 .provided_by
                 .entry(provided.clone())
@@ -74,7 +78,7 @@ impl Declarations {
                 .push(name.clone());
         }
 
-        for (required, _) in &meta.require {
+        for (required, _) in &metadata.require {
             entries
                 .required_by
                 .entry(required.clone())

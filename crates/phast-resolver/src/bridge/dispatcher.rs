@@ -11,7 +11,7 @@
 use crate::bridge::virtual_registry::VirtualRegistry;
 use crate::bridge::{BridgeReceiver, ProviderRequest, ProviderResponse};
 use crate::provider::Provider;
-use crate::solve::{Aliases, Declarations};
+use crate::solve::{Aliases, Relations};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, Version};
@@ -26,8 +26,8 @@ pub struct Dispatcher<P> {
     registry: VirtualRegistry,
     /// The root's inline aliases, offered as versions backed by their base.
     aliases: Aliases,
-    /// The `replace`, `provide` and `require` lists of each package.
-    declarations: Declarations,
+    /// What each package conflicts with, replaces, provides and requires.
+    relations: Relations,
 }
 
 #[rustfmt::skip]
@@ -41,13 +41,13 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
         provider: P,
         registry: VirtualRegistry,
         aliases: Aliases,
-        declarations: Declarations,
+        relations: Relations,
     ) -> Self {
         Self {
             provider,
             registry,
             aliases,
-            declarations,
+            relations,
         }
     }
 
@@ -80,9 +80,7 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
                 ProviderResponse::Versions(self.aliases.offer(name, versions))
             },
             Ok(_) => {
-                // No provider serves it:
-                // mark absent so it is filtered from the resolution.
-                self.registry.mark_absent(name.clone());
+                // No provider serves it, so it is a virtual package.
                 ProviderResponse::VirtualVersions(self.registry.synthetic_versions(name))
             }
             Err(e) => {
@@ -110,6 +108,11 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
             Err(e) => return ProviderResponse::Err(format!("{e:#}")),
         };
 
+        // The answer is about the version the solver asked for, even when an alias
+        // or a path package fetched it under another one.
+        metadata.name    = name.clone();
+        metadata.version = version.clone();
+
         // A package already has its own name, so it adds nothing listing itself under
         // `replace` or `provide`. It would count as replaced by itself and be dropped
         // from the result.
@@ -118,7 +121,7 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
 
         self.registry.record_provides(name, &metadata.replace);
         self.registry.record_provides(name, &metadata.provide);
-        self.declarations.add(name, version, &metadata);
+        self.relations.add(&metadata);
 
         if !metadata.require.is_empty() { self.prefetch_dependencies(&metadata.require); }
 

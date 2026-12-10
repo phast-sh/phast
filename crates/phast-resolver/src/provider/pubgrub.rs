@@ -19,7 +19,7 @@
 use crate::bridge::{BridgeSender, ProviderRequest, ProviderResponse};
 use crate::ranges::{constraint_to_range, range_to_version};
 use crate::resolver::ResolveError;
-use crate::solve::{ConflictRule, Virtuals};
+use crate::solve::{ConflictRule, Relations};
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -48,11 +48,11 @@ pub struct PubGrubAdapter {
     /// A virtual package is never stored, since its list grows dynamically as more
     /// providers are read.
     versions_cache: Mutex<HashMap<PackageName, Vec<Version>>>,
-    /// Package names not offered by any registry.
+    /// What each package conflicts with, replaces, provides and requires.
     ///
-    /// The solver resolves these last, so it knows every real package, and what each
-    /// one provides, before it picks anything for a virtual one.
-    virtuals: Virtuals,
+    /// The solver resolves virtual packages last, so it knows every real package,
+    /// and what each one provides, before it picks anything for a virtual one.
+    relations: Relations,
     /// Preferred versions from the existing lock file.
     ///
     /// When a preferred version satisfies the requested range, it is returned
@@ -75,7 +75,7 @@ impl PubGrubAdapter {
         platform: HashMap<PackageName, Version>,
         root_version: Version,
         root_deps: DependencyConstraints<PubGrubPackage, Ranges<Version>>,
-        virtuals: Virtuals,
+        relations: Relations,
         preferences: HashMap<PackageName, Version>,
         conflicts: HashMap<PackageName, Ranges<Version>>,
     ) -> Self {
@@ -86,7 +86,7 @@ impl PubGrubAdapter {
             root_version,
             root_deps,
             versions_cache,
-            virtuals,
+            relations,
             preferences,
             conflicts,
         }
@@ -103,8 +103,8 @@ impl PubGrubAdapter {
             .contains_key(name);
 
         let virtual_package = self
-            .virtuals
-            .has(name);
+            .relations
+            .is_virtual(name);
 
         cached_version || virtual_package
     }
@@ -203,7 +203,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
 
                 // Virtual packages have the lowest priority so all real packages
                 // (and their `provide` declarations) are processed before we try to satisfy them.
-                if self.virtuals.has(name) {
+                if self.relations.is_virtual(name) {
                     return Reverse(PRIORITY_VIRTUAL);
                 }
 
@@ -278,7 +278,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 // No provider serves the package. If it is now a known virtual,
                 // synthesize a placeholder version from the range so PubGrub can
                 // continue. The placeholder is filtered from the final resolution.
-                if self.virtuals.has(name) {
+                if self.relations.is_virtual(name) {
                     return Ok(Some(range_to_version(range)));
                 }
 

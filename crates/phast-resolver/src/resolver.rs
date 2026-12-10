@@ -21,14 +21,14 @@ use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::{Aliases, Declarations, Selection, Virtuals};
+use crate::solve::{Aliases, Relations};
 
 use std::collections::{HashMap, HashSet};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, RequireSpec, Stability, Version, VersionSpec};
 
-use pubgrub::{Ranges, resolve as pb_resolve};
+use pubgrub::{PubGrubError, Ranges, resolve as pb_resolve};
 use thiserror::Error;
 
 /// Why a resolution produced no `Resolution`.
@@ -171,6 +171,7 @@ pub async fn resolve(
 
     // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
     //       built from the root manifest in one place instead of one by one above.
+    let relations = Relations::new(&root_provides);
     let resolver = Resolver {
         provider,
         platform,
@@ -178,6 +179,7 @@ pub async fn resolve(
         conflicts,
         root_provides,
         aliases,
+        relations,
     };
 
     if dev_pairs.is_empty() {
@@ -263,6 +265,8 @@ struct Resolver<P> {
     root_provides: Vec<(PackageName, Version)>,
     /// The root's inline aliases.
     aliases: Aliases,
+    /// What each package conflicts with, replaces, provides and requires.
+    relations: Relations,
 }
 
 impl<P: Provider + Clone + 'static> Resolver<P> {
@@ -301,19 +305,18 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .cloned()
             .collect();
 
-        let virtuals = Virtuals::default();
-        // Seed the registry with the root's [provide]/[replace] before the solve; the
-        // dispatcher fills the rest lazily from real metadata.
-        let registry = VirtualRegistry::new(&self.root_provides, virtuals.clone());
-        // Facts the solve collects: the virtual packages, and which packages replace
-        // or provide each name. The checks after the solve read both.
-        let declarations = Declarations::new(&self.root_provides);
+        // Seed the registry with the root's [provide]/[replace] before the solve;
+        // the dispatcher fills the rest lazily from real metadata.
+        let registry = VirtualRegistry::new(
+            &self.root_provides,
+            self.relations.clone(),
+        );
 
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
             registry,
             self.aliases.clone(),
-            declarations.clone(),
+            self.relations.clone(),
         );
         let task = tokio::spawn(dispatcher.run(bridge_rx));
 
@@ -322,25 +325,22 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             self.platform.clone(),
             root_version.clone(),
             root_dependencies.into_iter().collect(),
-            virtuals.clone(),
+            self.relations.clone(),
             self.preferences.clone(),
             self.conflicts.clone(),
         );
-        let selected = run_pubgrub(adapter, root_version)
+        let picked = run_pubgrub(adapter, root_version)
             .await?;
 
         // PubGrub has finished; the dispatcher is no longer needed.
         task.abort();
 
-        // Keep only the packages to install, then verify that each
-        // requirement was found, or is provided or replaced by one of them.
-        let packages = Selection::new(
-            selected,
-            &self.platform,
-            &virtuals,
-            &declarations,
-        );
-        let packages = packages.verify(&declared)?;
+        // Platform packages describe the environment, so nothing installs them.
+        let picked = picked
+            .into_iter()
+            .filter(|(name, _)| !self.platform.contains_key(name))
+            .collect();
+        let packages = self.relations.select(picked, &declared)?;
 
         // The lock records the branch an alias stands for, not the alias version.
         Ok(self.aliases.restore(packages))
@@ -348,27 +348,27 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
 }
 
 /// Run PubGrub on a blocking thread (it must not stall the async executor) and
-/// translate its errors into [`ResolveError`]. Returns the raw `(package, version)`
-/// selections, including root/platform/virtual entries that [`Selection::new`] drops.
+/// translate its errors into [`ResolveError`]. Returns the packages it picked,
+/// platform and virtual ones included.
 #[rustfmt::skip]
 async fn run_pubgrub(
     adapter: PubGrubAdapter,
     root_version: Version,
-) -> Result<Vec<(PubGrubPackage, Version)>, ResolveError> {
+) -> Result<HashMap<PackageName, Version>, ResolveError> {
     let selected = tokio::task::spawn_blocking(move || {
         pb_resolve(&adapter, PubGrubPackage::Root, root_version).map_err(|e| match e {
             // No version selection satisfies all constraints: render the conflict tree.
-            pubgrub::PubGrubError::NoSolution(mut e) =>
+            PubGrubError::NoSolution(mut e) =>
                 ResolveError::Conflict(reporter::report(&mut e)),
 
             // Our `should_cancel` hook returned an error; pass it through unchanged.
-            pubgrub::PubGrubError::ErrorInShouldCancel(e) => e,
+            PubGrubError::ErrorInShouldCancel(e) => e,
 
             // Our `choose_version` returned an error; pass it through unchanged.
-            pubgrub::PubGrubError::ErrorChoosingVersion { source, .. } => source,
+            PubGrubError::ErrorChoosingVersion { source, .. } => source,
 
             // Fetching a package's dependencies failed (network or provider error).
-            pubgrub::PubGrubError::ErrorRetrievingDependencies { package, version, source } =>
+            PubGrubError::ErrorRetrievingDependencies { package, version, source } =>
                 ResolveError::Provider(anyhow::anyhow!(
                     "failed to get dependencies for {package}@{version}: {source}"
                 )),
@@ -377,11 +377,15 @@ async fn run_pubgrub(
     .await
     .map_err(|e| ResolveError::Internal(format!("solver task panicked: {e}")))??;
 
-    Ok(
-        selected
-            .into_iter()
-            .collect(),
-    )
+    let packages = selected
+        .into_iter()
+        .filter_map(|(package, version)| match package {
+            PubGrubPackage::Package(name) => Some((name, version)),
+            PubGrubPackage::Root | PubGrubPackage::Conflict(_) => None,
+        })
+        .collect();
+
+    Ok(packages)
 }
 
 /// The synthetic version of the root package. Never appears in the output.
