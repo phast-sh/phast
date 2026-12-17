@@ -17,11 +17,10 @@ use crate::bridge::dispatcher::Dispatcher;
 use crate::bridge::virtual_registry::VirtualRegistry;
 use crate::hints;
 use crate::provider::Provider;
-use crate::provider::pubgrub::{PubGrubAdapter, PubGrubPackage};
 use crate::ranges::constraint_to_range;
 use crate::reporter;
 use crate::resolution::Resolution;
-use crate::solve::{Aliases, Relations};
+use crate::solve::{Aliases, Graph, PubGrubPackage, Relations};
 
 use std::collections::{HashMap, HashSet};
 
@@ -296,7 +295,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         let (bridge_tx, bridge_rx) = build_channel();
 
         // The names this solve must account for, taken before the map moves into the
-        // adapter below. Platform packages are left out: they constrain the environment
+        // graph below. Platform packages are left out: they constrain the environment
         // and are never selected, so their absence from the result means nothing.
         let declared: Vec<PackageName> = root_dependencies
             .keys()
@@ -320,7 +319,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         );
         let task = tokio::spawn(dispatcher.run(bridge_rx));
 
-        let adapter = PubGrubAdapter::new(
+        let graph = Graph::new(
             bridge_tx,
             self.platform.clone(),
             root_version.clone(),
@@ -329,7 +328,7 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             self.preferences.clone(),
             self.conflicts.clone(),
         );
-        let picked = run_pubgrub(adapter, root_version)
+        let picked = run_pubgrub(graph, root_version)
             .await?;
 
         // PubGrub has finished; the dispatcher is no longer needed.
@@ -352,11 +351,11 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
 /// platform and virtual ones included.
 #[rustfmt::skip]
 async fn run_pubgrub(
-    adapter: PubGrubAdapter,
+    graph: Graph,
     root_version: Version,
 ) -> Result<HashMap<PackageName, Version>, ResolveError> {
     let selected = tokio::task::spawn_blocking(move || {
-        pb_resolve(&adapter, PubGrubPackage::Root, root_version).map_err(|e| match e {
+        pb_resolve(&graph, PubGrubPackage::Root, root_version).map_err(|e| match e {
             // No version selection satisfies all constraints: render the conflict tree.
             PubGrubError::NoSolution(mut e) =>
                 ResolveError::Conflict(reporter::report(&mut e)),

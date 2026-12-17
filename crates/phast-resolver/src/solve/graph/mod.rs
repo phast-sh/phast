@@ -1,29 +1,31 @@
-//! Presenting Phast's package sources to PubGrub.
+//! The package graph PubGrub solves.
 //!
-//! [`PubGrubAdapter`] implements PubGrub's `DependencyProvider`, answering its synchronous
-//! questions from the async [`Provider`](super::Provider) on the other side of the
-//! channel bridge. It is the inverse direction from the `Provider` implementations
-//! themselves: those say where a package comes from, this one hands what they say to
-//! the solver.
+//! [`Graph`] implements PubGrub's `DependencyProvider`, answering its synchronous questions
+//! from the async [`Provider`](crate::provider::Provider) on the other side of the channel
+//! bridge. It is the inverse direction from the `Provider` implementations themselves: those
+//! say where a package comes from, this one hands what they say to the solver.
 //!
 //! ## Virtual package support
 //!
-//! When no provider serves a package, the dispatcher returns `VirtualVersions`.
-//! The dispatcher marks it virtual, and the adapter gives it the lowest possible priority
-//! so that real packages (and their `provide` declarations) are processed first. Each package
-//! is asked about as soon as it shows up, so a virtual one is ranked last from the start.
-//! Its versions aren't cached: they're rebuilt from the providers read so far, which by then
-//! includes every provider the real packages declared. If there are none, a placeholder version
-//! derived from the constraint range is returned so PubGrub never gets stuck on a virtual package.
+//! When no provider serves a package, the dispatcher returns `VirtualVersions`. The dispatcher
+//! marks it virtual, and the graph gives it the lowest possible priority so that real packages
+//! (and their `provide` declarations) are processed first. Each package is asked about as soon
+//! as it shows up, so a virtual one is ranked last from the start. Its versions aren't cached:
+//! they're rebuilt from the providers read so far, which by then includes every provider the
+//! real packages declared. If there are none, a placeholder version derived from the constraint
+//! range is returned so PubGrub never gets stuck on a virtual package.
+
+mod package;
+
+pub use package::PubGrubPackage;
 
 use crate::bridge::BridgeSender;
 use crate::ranges::{constraint_to_range, range_to_version};
 use crate::resolver::ResolveError;
-use crate::solve::{ConflictRule, Relations};
+use crate::solve::Relations;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Mutex;
 
 use phast_core::package::PackageName;
@@ -32,8 +34,8 @@ use phast_version::Version;
 use pubgrub::{Dependencies, DependencyConstraints, PackageResolutionStatistics, Ranges};
 
 /// PubGrub's `DependencyProvider`, answered over the channel bridge by the async
-/// [`Provider`](super::Provider) the caller supplied.
-pub struct PubGrubAdapter {
+/// [`Provider`](crate::provider::Provider) the caller supplied.
+pub struct Graph {
     /// Solver-side bridge handle used to send requests and receive responses.
     bridge: BridgeSender,
     /// Platform packages (php, ext-*) are pre-seeded with a fixed single version.
@@ -66,8 +68,8 @@ pub struct PubGrubAdapter {
     conflicts: HashMap<PackageName, Ranges<Version>>,
 }
 
-impl PubGrubAdapter {
-    /// An adapter for one solve, answering PubGrub over `bridge`.
+impl Graph {
+    /// A graph for one solve, answering PubGrub over `bridge`.
     ///
     /// Each argument becomes the field of the same name.
     pub fn new(
@@ -147,7 +149,7 @@ const PRIORITY_UNKNOWN_REAL: usize = usize::MAX >> 1;
 const PRIORITY_VIRTUAL: usize = usize::MAX;
 
 #[rustfmt::skip]
-impl pubgrub::DependencyProvider for PubGrubAdapter {
+impl pubgrub::DependencyProvider for Graph {
     type P        = PubGrubPackage;
     type V        = Version;
     type VS       = Ranges<Version>;
@@ -170,7 +172,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
             },
             PubGrubPackage::Package(name) if self.platform.contains_key(name) => {
                 Reverse(PRIORITY_PLATFORM)
-            }
+            },
             PubGrubPackage::Package(name) => {
                 // TODO: asking about each new package here is what ranks a virtual one last
                 //       before the solver reaches it, but it blocks on one round trip per package,
@@ -207,7 +209,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 Reverse(priority)
             },
             PubGrubPackage::Conflict(_) => {
-                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+                unreachable!("conflict rules aren't part of the solve yet")
             },
         }
     }
@@ -265,7 +267,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 Ok(None)
             },
             PubGrubPackage::Conflict(_) => {
-                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+                unreachable!("conflict rules aren't part of the solve yet")
             },
         }
     }
@@ -304,7 +306,7 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                 Ok(Dependencies::Available(by_name(constraints)))
             },
             PubGrubPackage::Conflict(_) => {
-                unreachable!("conflict rules answer for themselves, so they never reach the adapter")
+                unreachable!("conflict rules aren't part of the solve yet")
             },
         }
     }
@@ -322,32 +324,4 @@ fn by_name(
 
     dependencies.sort_by(|(a, _), (b, _)| a.cmp(b));
     dependencies.into_iter().collect()
-}
-
-/// The package type used by PubGrub internally.
-///
-/// `Root` is a synthetic entry point that carries the project's requirements
-/// as its dependencies. It never appears in the resolution output.
-/// `Package` wraps a real `PackageName`.
-///
-/// Using an enum (rather than a magic string) makes it impossible to collide
-/// with a real package name and lets filtering use a pattern match.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PubGrubPackage {
-    /// Synthetic root package carrying the project's direct requirements.
-    Root,
-    /// A real package, whatever source serves it.
-    Package(PackageName),
-    /// A rule that keeps two packages from being installed together.
-    Conflict(ConflictRule),
-}
-
-impl Display for PubGrubPackage {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        match self {
-            PubGrubPackage::Root => write!(f, "<root>"),
-            PubGrubPackage::Package(name) => write!(f, "{}", name),
-            PubGrubPackage::Conflict(rule) => write!(f, "{}", rule),
-        }
-    }
 }

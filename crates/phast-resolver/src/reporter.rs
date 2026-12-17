@@ -14,7 +14,7 @@
 //! `<root>` becomes the project, and the `-dev` suffix and the synthetic
 //! `0.0.0.0` root version are dropped.
 
-use crate::provider::pubgrub::PubGrubPackage;
+use crate::solve::PubGrubPackage;
 
 use std::fmt::{Display, Formatter, Result};
 

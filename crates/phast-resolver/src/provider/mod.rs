@@ -19,7 +19,6 @@
 //! requests through a channel and blocks until the response arrives.
 
 pub mod memory;
-pub mod pubgrub;
 
 use std::future::Future;
 
