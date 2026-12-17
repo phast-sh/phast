@@ -16,7 +16,7 @@
 //! includes every provider the real packages declared. If there are none, a placeholder version
 //! derived from the constraint range is returned so PubGrub never gets stuck on a virtual package.
 
-use crate::bridge::{BridgeSender, ProviderRequest, ProviderResponse};
+use crate::bridge::BridgeSender;
 use crate::ranges::{constraint_to_range, range_to_version};
 use crate::resolver::ResolveError;
 use crate::solve::{ConflictRule, Relations};
@@ -123,37 +123,17 @@ impl PubGrubAdapter {
             return Ok(versions);
         }
 
-        self.bridge
-            .request_tx
-            .send(ProviderRequest::Versions { name: name.clone() })
-            .map_err(|_| ResolveError::Conflict("bridge channel closed".into()))?;
-
-        match self.bridge.response_rx.recv() {
-            Ok(ProviderResponse::Versions(versions)) => {
-                // Cached, since a real package's versions don't change during the solve.
-                self.versions_cache
-                    .lock()
-                    .unwrap()
-                    .insert(name.clone(), versions.clone());
-
-                Ok(versions)
-            }
-            Ok(ProviderResponse::VirtualVersions(versions)) => {
-                // Not cached, since the list grows as more packages are read, and the
-                // solver should get the latest one.
-
-                Ok(versions)
-            }
-            Ok(ProviderResponse::Err(e)) => {
-                Err(ResolveError::Provider(anyhow::anyhow!(e)))
-            },
-            Ok(_) => {
-                Err(ResolveError::Conflict("unexpected bridge response".into()))
-            },
-            Err(_) => {
-                Err(ResolveError::Conflict("bridge channel closed".into()))
-            },
+        let versions = self.bridge.versions(name)?;
+        // A real package's versions don't change during the solve, so they're cached.
+        // A virtual package's list grows as more packages are read, so it isn't.
+        if !self.relations.is_virtual(name) {
+            self.versions_cache
+                .lock()
+                .unwrap()
+                .insert(name.clone(), versions.clone());
         }
+
+        Ok(versions)
     }
 }
 
@@ -310,28 +290,8 @@ impl pubgrub::DependencyProvider for PubGrubAdapter {
                     return Ok(Dependencies::Available(DependencyConstraints::default()));
                 }
 
-                self.bridge
-                    .request_tx
-                    .send(ProviderRequest::Metadata {
-                        name: name.clone(),
-                        version: version.clone(),
-                    })
-                    .map_err(|_| ResolveError::Conflict("bridge channel closed".into()))?;
-
-                let meta = match self.bridge.response_rx.recv() {
-                    Ok(ProviderResponse::Metadata(m)) => m,
-                    Ok(ProviderResponse::Err(e)) => {
-                        return Err(ResolveError::Provider(anyhow::anyhow!(e)));
-                    }
-                    Ok(_) => {
-                        return Err(ResolveError::Conflict("unexpected bridge response".into()));
-                    }
-                    Err(_) => {
-                        return Err(ResolveError::Conflict("bridge channel closed".into()));
-                    }
-                };
-
-                let constraints = meta
+                let metadata = self.bridge.metadata(name, version)?;
+                let constraints = metadata
                     .require
                     .iter()
                     .map(|(name, constraint)| {
