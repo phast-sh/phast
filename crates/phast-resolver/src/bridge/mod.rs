@@ -9,7 +9,6 @@
 //! [`dispatcher`] drives the other end.
 
 pub mod dispatcher;
-pub mod virtual_registry;
 
 use crate::provider::PackageMetadata;
 use crate::resolver::ResolveError;
@@ -31,12 +30,8 @@ pub enum ProviderRequest {
 
 /// A response sent from the async dispatcher back to the PubGrub thread.
 pub enum ProviderResponse {
-    /// Versions a provider actually serves for the requested package.
+    /// Versions a provider actually serves for the requested package. Empty when none does.
     Versions(Vec<Version>),
-    /// No provider serves the package. Carries synthetic versions derived from
-    /// the provides index (may be empty when no providers are known yet).
-    /// The dependency provider must mark it as virtual regardless.
-    VirtualVersions(Vec<Version>),
     /// Dependency metadata for a specific version.
     Metadata(PackageMetadata),
     /// A human-readable error description; the resolver will propagate this as a failure.
@@ -54,15 +49,13 @@ pub struct BridgeSender {
 #[rustfmt::skip]
 impl BridgeSender {
     /// Ask the dispatcher for the versions of `name`, and wait for the answer.
-    ///
-    /// A virtual package gets made-up versions, and an empty list when nothing provides it yet.
+    /// An empty list means no registry serves it.
     pub fn versions(&self, name: &PackageName) -> Result<Vec<Version>, ResolveError> {
         let request = ProviderRequest::Versions { name: name.clone() };
 
         match self.ask(request)? {
-            ProviderResponse::Versions(versions)        => Ok(versions),
-            ProviderResponse::VirtualVersions(versions) => Ok(versions),
-            response                                    => Err(unexpected(response)),
+            ProviderResponse::Versions(versions) => Ok(versions),
+            response                             => Err(unexpected(response)),
         }
     }
 

@@ -1,54 +1,34 @@
 //! Async dispatcher: drives the bridge between PubGrub and the async provider.
 //!
 //! A [`Dispatcher`] owns the async side of the bridge for one solve. It receives
-//! requests from the PubGrub thread, delegates to the provider or the
-//! `VirtualRegistry`, adds the root's inline aliases, and sends responses back.
+//! requests from the PubGrub thread, delegates to the provider, adds the root's
+//! inline aliases, and sends responses back.
 //!
 //! After each `Metadata` response the dispatcher fires a background prefetch for
 //! the package's declared dependencies so they are warm in the provider cache
 //! before PubGrub asks for them.
 
-use crate::bridge::virtual_registry::VirtualRegistry;
 use crate::bridge::{BridgeReceiver, ProviderRequest, ProviderResponse};
 use crate::provider::Provider;
-use crate::solve::{Aliases, Relations};
+use crate::solve::Aliases;
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, Version};
 
 /// The async side of one solve: turns [`ProviderRequest`]s into [`ProviderResponse`]s,
-/// backed by the real provider and the per-solve `VirtualRegistry`, recording what each
-/// package declares for the checks after the solve.
+/// backed by the real provider.
 pub struct Dispatcher<P> {
     /// The provider that actually serves packages, whatever kind of source backs it.
     provider: P,
-    /// Virtual packages discovered during this solve and their provide index.
-    registry: VirtualRegistry,
     /// The root's inline aliases, offered as versions backed by their base.
     aliases: Aliases,
-    /// What each package conflicts with, replaces, provides and requires.
-    relations: Relations,
 }
 
 #[rustfmt::skip]
 impl<P: Provider + Clone + 'static> Dispatcher<P> {
-    /// A dispatcher for one solve, over `provider` and `registry`.
-    ///
-    /// `registry` arrives already seeded, with the root's `[provide]` and `[replace]`
-    /// for instance, and the dispatcher fills the rest lazily as real metadata flows
-    /// through.
-    pub fn new(
-        provider: P,
-        registry: VirtualRegistry,
-        aliases: Aliases,
-        relations: Relations,
-    ) -> Self {
-        Self {
-            provider,
-            registry,
-            aliases,
-            relations,
-        }
+    /// A dispatcher for one solve, over `provider`.
+    pub fn new(provider: P, aliases: Aliases) -> Self {
+        Self { provider, aliases }
     }
 
     /// Drive the loop until the solver thread drops its sender, answering each
@@ -68,20 +48,16 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
         }
     }
 
-    /// Synthetic versions for a known virtual package, otherwise the provider's
-    /// real versions (marking it virtual if it has none).
+    /// The provider's versions of `name`, with the root's aliases added. An empty list
+    /// means no registry serves it.
     async fn versions(&mut self, name: &PackageName) -> ProviderResponse {
-        if self.registry.is_virtual(name) {
-            return ProviderResponse::VirtualVersions(self.registry.synthetic_versions(name));
-        }
-
         match self.provider.versions(name).await {
             Ok(versions) if !versions.is_empty() => {
                 ProviderResponse::Versions(self.aliases.offer(name, versions))
             },
-            Ok(_) => {
-                // No provider serves it, so it is a virtual package.
-                ProviderResponse::VirtualVersions(self.registry.synthetic_versions(name))
+            Ok(versions) => {
+                // Kept empty, so an alias can't make a name nobody serves look real.
+                ProviderResponse::Versions(versions)
             }
             Err(e) => {
                 // `{:#}` keeps the whole chain: the outer context names the repository
@@ -91,14 +67,8 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
         }
     }
 
-    /// Synthetic metadata for a known virtual package, otherwise the provider's
-    /// metadata: indexes its provide and replace, records both for the resolver,
-    /// and prefetches its dependencies.
+    /// The provider's metadata for `name` at `version`, and a prefetch of its dependencies.
     async fn metadata(&mut self, name: &PackageName, version: &Version) -> ProviderResponse {
-        if self.registry.is_virtual(name) {
-            return ProviderResponse::Metadata(self.registry.synthetic_metadata(name, version));
-        }
-
         // For an alias, ask for the base it stands for.
         let source  = self.aliases.source(name, version);
         let fetched = self.provider.metadata(name, source).await;
@@ -112,16 +82,6 @@ impl<P: Provider + Clone + 'static> Dispatcher<P> {
         // or a path package fetched it under another one.
         metadata.name    = name.clone();
         metadata.version = version.clone();
-
-        // A package already has its own name, so it adds nothing listing itself under
-        // `replace` or `provide`. It would count as replaced by itself and be dropped
-        // from the result.
-        metadata.replace.retain(|(replaced, _)| replaced != name);
-        metadata.provide.retain(|(provided, _)| provided != name);
-
-        self.registry.record_provides(name, &metadata.replace);
-        self.registry.record_provides(name, &metadata.provide);
-        self.relations.add(&metadata);
 
         if !metadata.require.is_empty() { self.prefetch_dependencies(&metadata.require); }
 

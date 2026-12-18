@@ -1,4 +1,4 @@
-use phast_resolver::ranges::{constraint_to_range, range_to_version};
+use phast_resolver::pubgrub::ranges::{constraint_to_range, range_to_version};
 use phast_version::{
     constraint::Constraint,
     parser::parse_constraint,

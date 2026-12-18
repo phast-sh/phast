@@ -14,20 +14,19 @@
 
 use crate::bridge::build_channel;
 use crate::bridge::dispatcher::Dispatcher;
-use crate::bridge::virtual_registry::VirtualRegistry;
 use crate::hints;
 use crate::provider::Provider;
-use crate::ranges::constraint_to_range;
-use crate::reporter;
+use crate::pubgrub::PubGrubPackage;
+use crate::pubgrub::ranges::constraint_to_range;
 use crate::resolution::Resolution;
-use crate::solve::{Aliases, Graph, PubGrubPackage, Relations};
+use crate::solve::{Aliases, Solve};
 
 use std::collections::{HashMap, HashSet};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, RequireSpec, Stability, Version, VersionSpec};
 
-use pubgrub::{PubGrubError, Ranges, resolve as pb_resolve};
+use pubgrub::Ranges;
 use thiserror::Error;
 
 /// Why a resolution produced no `Resolution`.
@@ -170,7 +169,6 @@ pub async fn resolve(
 
     // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
     //       built from the root manifest in one place instead of one by one above.
-    let relations = Relations::new(&root_provides);
     let resolver = Resolver {
         provider,
         platform,
@@ -178,7 +176,6 @@ pub async fn resolve(
         conflicts,
         root_provides,
         aliases,
-        relations,
     };
 
     if dev_pairs.is_empty() {
@@ -264,8 +261,6 @@ struct Resolver<P> {
     root_provides: Vec<(PackageName, Version)>,
     /// The root's inline aliases.
     aliases: Aliases,
-    /// What each package conflicts with, replaces, provides and requires.
-    relations: Relations,
 }
 
 impl<P: Provider + Clone + 'static> Resolver<P> {
@@ -294,97 +289,35 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
-        // The names this solve must account for, taken before the map moves into the
-        // graph below. Platform packages are left out: they constrain the environment
-        // and are never selected, so their absence from the result means nothing.
-        let declared: Vec<PackageName> = root_dependencies
-            .keys()
-            .filter_map(package_name)
-            .filter(|name| !self.platform.contains_key(*name))
-            .cloned()
-            .collect();
-
-        // Seed the registry with the root's [provide]/[replace] before the solve;
-        // the dispatcher fills the rest lazily from real metadata.
-        let registry = VirtualRegistry::new(
-            &self.root_provides,
-            self.relations.clone(),
-        );
-
         let dispatcher = Dispatcher::new(
             self.provider.clone(),
-            registry,
             self.aliases.clone(),
-            self.relations.clone(),
         );
         let task = tokio::spawn(dispatcher.run(bridge_rx));
 
-        let graph = Graph::new(
+        let solve = Solve::new(
             bridge_tx,
             self.platform.clone(),
-            root_version.clone(),
+            root_version,
             root_dependencies.into_iter().collect(),
-            self.relations.clone(),
+            &self.root_provides,
             self.preferences.clone(),
             self.conflicts.clone(),
         );
-        let picked = run_pubgrub(graph, root_version)
-            .await?;
+        // PubGrub blocks, so it runs off the async executor.
+        let solved = tokio::task::spawn_blocking(move || solve.run())
+            .await
+            .map_err(|e| ResolveError::Internal(format!("solver task panicked: {e}")))?;
+
+        // The solve finished, but found no answer: a conflict, or a missing package.
+        let packages = solved?;
 
         // PubGrub has finished; the dispatcher is no longer needed.
         task.abort();
 
-        // Platform packages describe the environment, so nothing installs them.
-        let picked = picked
-            .into_iter()
-            .filter(|(name, _)| !self.platform.contains_key(name))
-            .collect();
-        let packages = self.relations.select(picked, &declared)?;
-
         // The lock records the branch an alias stands for, not the alias version.
         Ok(self.aliases.restore(packages))
     }
-}
-
-/// Run PubGrub on a blocking thread (it must not stall the async executor) and
-/// translate its errors into [`ResolveError`]. Returns the packages it picked,
-/// platform and virtual ones included.
-#[rustfmt::skip]
-async fn run_pubgrub(
-    graph: Graph,
-    root_version: Version,
-) -> Result<HashMap<PackageName, Version>, ResolveError> {
-    let selected = tokio::task::spawn_blocking(move || {
-        pb_resolve(&graph, PubGrubPackage::Root, root_version).map_err(|e| match e {
-            // No version selection satisfies all constraints: render the conflict tree.
-            PubGrubError::NoSolution(mut e) =>
-                ResolveError::Conflict(reporter::report(&mut e)),
-
-            // Our `should_cancel` hook returned an error; pass it through unchanged.
-            PubGrubError::ErrorInShouldCancel(e) => e,
-
-            // Our `choose_version` returned an error; pass it through unchanged.
-            PubGrubError::ErrorChoosingVersion { source, .. } => source,
-
-            // Fetching a package's dependencies failed (network or provider error).
-            PubGrubError::ErrorRetrievingDependencies { package, version, source } =>
-                ResolveError::Provider(anyhow::anyhow!(
-                    "failed to get dependencies for {package}@{version}: {source}"
-                )),
-        })
-    })
-    .await
-    .map_err(|e| ResolveError::Internal(format!("solver task panicked: {e}")))??;
-
-    let packages = selected
-        .into_iter()
-        .filter_map(|(package, version)| match package {
-            PubGrubPackage::Package(name) => Some((name, version)),
-            PubGrubPackage::Root | PubGrubPackage::Conflict(_) => None,
-        })
-        .collect();
-
-    Ok(packages)
 }
 
 /// The synthetic version of the root package. Never appears in the output.
@@ -399,13 +332,4 @@ fn synthetic_root_version() -> Version {
         stability_seq: 0,
         precision: 0,
     })
-}
-
-/// The real package name of a PubGrub package, or `None` for the root and
-/// conflict rules.
-fn package_name(package: &PubGrubPackage) -> Option<&PackageName> {
-    match package {
-        PubGrubPackage::Package(name) => Some(name),
-        PubGrubPackage::Root | PubGrubPackage::Conflict(_) => None,
-    }
 }
