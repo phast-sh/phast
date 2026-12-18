@@ -9,7 +9,7 @@ use phast_registry::http::client::HttpClient;
 use phast_registry::provider::ChainedProvider;
 use phast_registry::router::RegistryOptions;
 use phast_resolver::provider::Provider;
-use phast_resolver::ranges::constraint_to_range;
+use phast_resolver::pubgrub::ranges::constraint_to_range;
 use phast_version::parser::parse_version;
 use phast_version::{Constraint, RequireSpec, Version};
 

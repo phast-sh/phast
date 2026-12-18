@@ -43,11 +43,9 @@
 //!   PubGrub's `choose_version`, minimizing churn on re-resolution.
 
 pub mod provider;
-pub mod ranges;
-pub mod reporter;
+pub mod pubgrub;
 pub mod resolution;
 pub mod resolver;
-pub mod solve;
 
 pub use provider::{PackageMetadata, Provider};
 pub use resolution::Resolution;
@@ -55,3 +53,4 @@ pub use resolver::{Requirement, ResolveError, ResolveOptions, resolve};
 
 mod bridge;
 mod hints;
+mod solve;

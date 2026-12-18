@@ -628,6 +628,7 @@ async fn a_dependency_no_release_satisfies_is_a_conflict() {
     provider.add_package("vendor/b", stable(2, 0, 0), vec![]);
 
     let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
+
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
 }
 
@@ -642,7 +643,31 @@ async fn a_dependency_no_source_offers_is_unresolved() {
     );
 
     let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
+
     assert!(matches!(result, Err(ResolveError::Unresolved(_))));
+}
+
+#[tokio::test]
+async fn a_missing_name_only_a_dropped_version_requires_is_not_reported() {
+    // The solve reads vendor/a 2.0, which requires vendor/ghost and a vendor/b
+    // that doesn't exist, then settles on 1.0, which requires neither.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("vendor/a", stable(1, 0, 0), vec![]);
+    provider.add_package(
+        "vendor/a",
+        stable(2, 0, 0),
+        vec![
+            dependency("vendor/ghost", "^1.0"),
+            dependency("vendor/b", "^9.0"),
+        ],
+    );
+    provider.add_package("vendor/b", stable(1, 0, 0), vec![]);
+
+    let result = run(provider, vec![requirement("vendor/a", ">=1.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("vendor/a")], stable(1, 0, 0));
 }
 
 #[tokio::test]
@@ -660,6 +685,7 @@ async fn two_root_requirements_that_cannot_both_hold_are_a_conflict() {
         ],
     )
     .await;
+
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
 }
 
@@ -796,6 +822,24 @@ async fn a_platform_version_below_the_floor_is_a_conflict() {
     .await;
 
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_platform_requirement_nothing_offers_is_not_reported() {
+    // No registry offers composer-plugin-api, and many plugins require it.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/plugin",
+        stable(1, 0, 0),
+        vec![dependency("composer-plugin-api", "^2.0")],
+    );
+
+    let result = run(provider, vec![requirement("vendor/plugin", "^1.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("vendor/plugin")], stable(1, 0, 0));
+    assert!(!result.contains_key(&package("composer-plugin-api")));
 }
 
 // ---------------------------------------------------------------------------

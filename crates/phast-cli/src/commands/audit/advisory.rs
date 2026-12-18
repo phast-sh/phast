@@ -1,7 +1,7 @@
 //! The normalized advisory shape both providers report, and the rules that decide
 //! whether a locked version is actually affected.
 
-use phast_resolver::ranges::constraint_to_range;
+use phast_resolver::pubgrub::ranges::constraint_to_range;
 use phast_version::{Constraint, Version};
 
 use anyhow::Result;
