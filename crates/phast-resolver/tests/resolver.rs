@@ -683,8 +683,49 @@ async fn a_dependency_that_conflicts_with_what_it_requires_names_the_rule() {
         panic!("expected a conflict, got {result:?}");
     };
     assert!(
-        message.contains("pestphp/pest 4.7.8 conflicts with phpunit/phpunit >12.5.33"),
-        "{message}",
+        message.contains("╰─▶ phpunit/phpunit has incompatible constraints:"),
+        "missing conflict line: {message}",
+    );
+    assert!(
+        message.contains("· pestphp/pest[4.7.8] requires phpunit/phpunit[>=12.5.47, <13.0]"),
+        "missing requirement: {message}",
+    );
+    assert!(
+        message.contains("· pestphp/pest 4.7.8 conflicts with phpunit/phpunit >12.5.33"),
+        "missing rule: {message}",
+    );
+}
+
+#[tokio::test]
+async fn a_root_conflict_with_what_it_requires_names_the_rule() {
+    // The project requires vendor/a ^2.0 and conflicts with anything from 2.0 up.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("vendor/a", stable(2, 0, 0), vec![]);
+
+    let result = resolution(
+        provider,
+        vec![requirement("vendor/a", "^2.0")],
+        ResolveOptions {
+            conflict: forbid("vendor/a", ">=2.0"),
+            ..ResolveOptions::default()
+        },
+    )
+    .await;
+
+    let Err(ResolveError::Conflict(message)) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert!(
+        message.contains("╰─▶ vendor/a has incompatible constraints:"),
+        "missing conflict line: {message}",
+    );
+    assert!(
+        message.contains("· your project requires vendor/a[>=2.0, <3.0]"),
+        "missing requirement: {message}",
+    );
+    assert!(
+        message.contains("· your project conflicts with vendor/a >=2.0"),
+        "missing rule: {message}",
     );
 }
 

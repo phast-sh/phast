@@ -139,6 +139,11 @@ impl ConflictRule {
         }
     }
 
+    /// The package this rule excludes.
+    pub(crate) fn excluded(&self) -> &PackageName {
+        &self.rule.excluded
+    }
+
     /// Whether the rule excludes its package at `version`.
     fn excludes(&self, version: &Version) -> bool {
         self.rule.constraint.matches(version)
@@ -197,7 +202,7 @@ impl Display for ConflictRule {
 
         match declarer {
             Declarer::Root => {
-                write!(f, "the project conflicts with {excluded} {constraint}")
+                write!(f, "your project conflicts with {excluded} {constraint}")
             },
             Declarer::Package(name, version) => {
                 write!(f, "{name} {version} conflicts with {excluded} {constraint}")
