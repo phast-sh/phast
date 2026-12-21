@@ -226,12 +226,19 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
         return parse_wildcard(input);
     }
 
+    // `==5.0.2` and `=5.0.2` spell an exact version with an operator in front.
+    if let Some(rest) = input.strip_prefix("==").or_else(|| input.strip_prefix('=')) {
+        let version = parse_version(rest.trim()).map_err(invalid)?;
+        return Ok(Constraint::Exact(version));
+    }
+
     // `>=1.0`, `<2.0`, `!=1.5` and friends are explicit comparison operators.
     // Longer prefixes are checked first to avoid `>` matching `>=`.
     for (prefix, op) in [
         (">=", Op::Gte),
         ("<=", Op::Lte),
         ("!=", Op::Ne),
+        ("<>", Op::Ne),
         (">",  Op::Gt),
         ("<",  Op::Lt),
     ] {
@@ -411,7 +418,7 @@ fn split_and_terms(input: &str) -> Vec<String> {
 
 /// Return `true` if `term` is a bare comparison operator token (`>=`, `<=`, etc.).
 fn is_comparison_operator(term: &str) -> bool {
-    matches!(term, ">=" | "<=" | "!=" | ">" | "<")
+    matches!(term, ">=" | "<=" | "!=" | "<>" | "==" | "=" | ">" | "<")
 }
 
 /// Return `true` if `character` belongs to a constraint operator: a comparison
