@@ -16,8 +16,6 @@ use crate::bridge::build_channel;
 use crate::bridge::dispatcher::Dispatcher;
 use crate::hints;
 use crate::provider::Provider;
-use crate::pubgrub::PubGrubPackage;
-use crate::pubgrub::ranges::constraint_to_range;
 use crate::resolution::Resolution;
 use crate::solve::{Aliases, Solve};
 
@@ -26,7 +24,6 @@ use std::collections::{HashMap, HashSet};
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, RequireSpec, Stability, Version, VersionSpec};
 
-use pubgrub::Ranges;
 use thiserror::Error;
 
 /// Why a resolution produced no `Resolution`.
@@ -162,9 +159,9 @@ pub async fn resolve(
         .into_iter()
         .map(|r| (r.name, r.spec.resolve(&version)))
         .collect();
-    let conflicts: HashMap<PackageName, Ranges<Version>> = conflict
+    let conflicts: Vec<(PackageName, Constraint)> = conflict
         .into_iter()
-        .map(|(name, spec)| (name, constraint_to_range(&spec.resolve(&version))))
+        .map(|(name, spec)| (name, spec.resolve(&version)))
         .collect();
 
     // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
@@ -226,26 +223,6 @@ pub async fn resolve(
     })
 }
 
-/// Build a PubGrub root dependency map from a list of `(name, constraint)` pairs.
-///
-/// When the same package appears more than once, the ranges are intersected so
-/// the solver must satisfy all of them.
-fn build_root_dependencies(
-    requirements: Vec<(PackageName, Constraint)>,
-) -> pubgrub::Map<PubGrubPackage, Ranges<Version>> {
-    let mut root_dependencies: pubgrub::Map<PubGrubPackage, Ranges<Version>> =
-        pubgrub::Map::default();
-
-    for (name, constraint) in requirements {
-        let range = constraint_to_range(&constraint);
-        root_dependencies
-            .entry(PubGrubPackage::Package(name))
-            .and_modify(|existing| *existing = existing.intersection(&range))
-            .or_insert(range);
-    }
-    root_dependencies
-}
-
 /// The invariants of one resolution: everything that stays constant across the
 /// dev/prod passes. Built once by [`resolve`], then run with each pass's root deps.
 struct Resolver<P> {
@@ -255,8 +232,8 @@ struct Resolver<P> {
     platform: HashMap<PackageName, Version>,
     /// Preferred versions from an existing lock, to minimize churn.
     preferences: HashMap<PackageName, Version>,
-    /// Forbidden version ranges per package, from the root `[conflict]`.
-    conflicts: HashMap<PackageName, Ranges<Version>>,
+    /// What the root conflicts with, from its `[conflict]`.
+    conflicts: Vec<(PackageName, Constraint)>,
     /// Packages the root provides/replaces, resolved to concrete versions.
     root_provides: Vec<(PackageName, Version)>,
     /// The root's inline aliases.
@@ -285,7 +262,6 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .collect();
         let requirements = self.aliases.apply(requirements);
 
-        let root_dependencies = build_root_dependencies(requirements);
         let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
@@ -299,10 +275,10 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             bridge_tx,
             self.platform.clone(),
             root_version,
-            root_dependencies.into_iter().collect(),
+            requirements,
             &self.root_provides,
+            &self.conflicts,
             self.preferences.clone(),
-            self.conflicts.clone(),
         );
         // PubGrub blocks, so it runs off the async executor.
         let solved = tokio::task::spawn_blocking(move || solve.run())
