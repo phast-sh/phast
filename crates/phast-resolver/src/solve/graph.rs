@@ -3,50 +3,65 @@
 //! The graph records what the solve learns. Picking versions and judging the result
 //! belong to the solve.
 
+use super::conflicts::{Conflicts, Declarer};
+use super::virtuals::Virtuals;
 use crate::provider::PackageMetadata;
+use crate::pubgrub::PubGrubPackage;
+use crate::pubgrub::ranges::constraint_to_range;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, NumericVersion, Version};
+use phast_version::{Constraint, Version};
+use pubgrub::{DependencyConstraints, Ranges};
+
+/// What a package version requires, as PubGrub reads it.
+pub(super) type Edges = DependencyConstraints<PubGrubPackage, Ranges<Version>>;
 
 /// Packages read so far, and the edges between them.
 pub(super) struct Graph {
+    /// What the root requires.
+    root_requires: Vec<(PackageName, Constraint)>,
     /// Versions of each real package.
     versions: HashMap<PackageName, Vec<Version>>,
-    /// Names no registry serves, and names the root provides.
-    virtuals: HashSet<PackageName>,
-    /// Who provides or replaces each name, the root included, at the version it provides.
-    providers: HashMap<PackageName, Vec<(Provider, Version)>>,
+    /// Virtual names, and who provides each of them.
+    virtuals: Virtuals,
     /// Metadata of each package version read so far.
     metadata: HashMap<(PackageName, Version), PackageMetadata>,
-}
-
-/// A package that provides or replaces a name, or the root.
-///
-/// The root has nothing to install, so a name it provides needs nothing extra.
-enum Provider {
-    Package(PackageName),
-    Root,
+    /// Which packages can't be installed together.
+    conflicts: Conflicts,
 }
 
 impl Graph {
-    /// Start a graph that knows only what the root provides and replaces.
-    pub(super) fn new(root_provides: &[(PackageName, Version)]) -> Self {
+    /// Start a graph that knows only the root: what it requires, what it provides and
+    /// replaces, and what it conflicts with.
+    pub(super) fn new(
+        root_requires: Vec<(PackageName, Constraint)>,
+        root_provides: &[(PackageName, Version)],
+        root_conflicts: &[(PackageName, Constraint)],
+    ) -> Self {
         let mut graph = Self {
+            root_requires,
             versions: HashMap::new(),
-            virtuals: HashSet::new(),
-            providers: HashMap::new(),
+            virtuals: Virtuals::default(),
             metadata: HashMap::new(),
+            conflicts: Conflicts::default(),
         };
 
-        // No registry is asked about a name the root provides, so it's virtual from the start.
         for (name, version) in root_provides {
-            graph.add_provider(name, Provider::Root, version);
-            graph.mark_virtual(name);
+            graph.virtuals.add_root_provider(name, version);
+        }
+
+        for (excluded, constraint) in root_conflicts {
+            graph.conflicts.add(Declarer::Root, excluded, constraint);
         }
 
         graph
+    }
+
+    /// The names the root requires.
+    pub(super) fn root_names(&self) -> impl Iterator<Item = &PackageName> {
+        self.root_requires.iter().map(|(name, _)| name)
     }
 
     /// The versions of `name`, or `None` if the graph hasn't seen it yet.
@@ -55,7 +70,7 @@ impl Graph {
     /// keep arriving as the solve reads more packages.
     pub(super) fn versions(&self, name: &PackageName) -> Option<Vec<Version>> {
         if self.is_virtual(name) {
-            return Some(self.virtual_versions(name));
+            return Some(self.virtuals.versions(name));
         }
 
         self.versions.get(name).cloned()
@@ -76,7 +91,7 @@ impl Graph {
     /// serves it, so `name` is a virtual package.
     pub(super) fn add_versions(&mut self, name: &PackageName, versions: Vec<Version>) {
         if versions.is_empty() {
-            self.mark_virtual(name);
+            self.virtuals.mark(name);
             return;
         }
 
@@ -90,25 +105,37 @@ impl Graph {
 
     /// Whether the root provides or replaces `name`.
     pub(super) fn is_root_provided(&self, name: &PackageName) -> bool {
-        self.providers.get(name).is_some_and(|providers| {
-            providers
-                .iter()
-                .any(|(provider, _)| matches!(provider, Provider::Root))
-        })
+        self.virtuals.is_root_provided(name)
     }
 
-    /// What `name` at `version` requires, or `None` if that version hasn't been read yet.
+    /// What `package` at `version` requires, or `None` if that version hasn't been read yet.
     ///
-    /// A virtual package requires one of its providers, so it always answers.
+    /// A virtual package requires one of its providers, and a conflict rule requires
+    /// nothing, so both always answer. The root and each real version also require one
+    /// side of every conflict rule they take part in.
     #[rustfmt::skip]
-    pub(super) fn dependencies(&self, name: &PackageName, version: &Version) -> Option<Vec<(PackageName, Constraint)>> {
-        if self.is_virtual(name) {
-            return Some(self.requirements(name, version));
-        }
+    pub(super) fn dependencies(&self, package: &PubGrubPackage, version: &Version) -> Option<Edges> {
+        let edges = match package {
+            PubGrubPackage::Root => {
+                let declared = self.conflicts.declared(&Declarer::Root);
 
-        self.metadata
-            .get(&(name.clone(), version.clone()))
-            .map(|metadata| metadata.require.clone())
+                edges(required(&self.root_requires).chain(declared))
+            },
+            PubGrubPackage::Package(name) if self.is_virtual(name) => {
+                edges(required(&self.virtuals.requirements(name, version)))
+            },
+            PubGrubPackage::Package(name) => {
+                let declarer  = Declarer::Package(name.clone(), version.clone());
+                let metadata  = self.metadata.get(&(name.clone(), version.clone()))?;
+                let declared  = self.conflicts.declared(&declarer);
+                let excluding = self.conflicts.excluding(name, version);
+
+                edges(required(&metadata.require).chain(declared).chain(excluding))
+            },
+            PubGrubPackage::Conflict(_) => Edges::default(),
+        };
+
+        Some(edges)
     }
 
     /// Metadata of `packages`, each at its version.
@@ -122,17 +149,24 @@ impl Graph {
             .collect()
     }
 
-    /// Add a package version's metadata, and record what it provides and replaces.
+    /// Add a package version's metadata, and record what it provides, replaces and
+    /// conflicts with.
     pub(super) fn add_metadata(&mut self, mut metadata: PackageMetadata) {
         // A package already has its own name, so it adds nothing listing itself under
         // `replace` or `provide`. It would count as replaced by itself and be dropped
-        // from the result.
+        // from the result. Under `conflict`, it could never be installed at all.
         let own = metadata.name.clone();
         metadata.replace.retain(|(replaced, _)| *replaced != own);
         metadata.provide.retain(|(provided, _)| *provided != own);
+        metadata.conflict.retain(|(excluded, _)| *excluded != own);
 
         for (name, version) in metadata.replace.iter().chain(&metadata.provide) {
-            self.add_provider(name, Provider::Package(metadata.name.clone()), version);
+            self.virtuals.add_provider(name, &metadata.name, version);
+        }
+
+        let declarer = Declarer::Package(metadata.name.clone(), metadata.version.clone());
+        for (excluded, constraint) in &metadata.conflict {
+            self.conflicts.add(declarer.clone(), excluded, constraint);
         }
 
         let key = (metadata.name.clone(), metadata.version.clone());
@@ -140,85 +174,36 @@ impl Graph {
     }
 }
 
-/// Virtual packages.
+/// `requirements` as edges to the packages they name.
 ///
-/// PubGrub can't say "any one of these packages". So a provided name gets one synthetic
-/// version per provider, and each synthetic version requires its provider. Picking a
-/// version of the name then means picking one of its providers.
-impl Graph {
-    /// Mark `name` as a virtual package.
-    fn mark_virtual(&mut self, name: &PackageName) {
-        self.virtuals.insert(name.clone());
-    }
-
-    /// One synthetic version per package that provides `name`, newest first.
-    #[rustfmt::skip]
-    fn virtual_versions(&self, name: &PackageName) -> Vec<Version> {
-        let mut versions: Vec<Version> = self
-            .synthetic(name)
-            .map(|(version, _)| version)
-            .collect();
-
-        versions.sort_unstable_by(|a, b| b.cmp(a));
-        versions
-    }
-
-    /// What the virtual package `name` at a synthetic `version` requires: its provider,
-    /// or nothing for the root.
-    #[rustfmt::skip]
-    fn requirements(&self, name: &PackageName, version: &Version) -> Vec<(PackageName, Constraint)> {
-        let provider = self
-            .synthetic(name)
-            .find(|(synthetic, _)| synthetic == version)
-            .map(|(_, provider)| provider);
-
-        match provider {
-            Some(Provider::Package(provider)) => vec![(provider.clone(), Constraint::Any)],
-            Some(Provider::Root) | None       => vec![],
-        }
-    }
-
-    /// Each provider of `name`, with the synthetic version it is offered under.
-    fn synthetic(&self, name: &PackageName) -> impl Iterator<Item = (Version, &Provider)> {
-        self.providers
-            .get(name)
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, (provider, version))| (synthetic_version(version, index), provider))
-    }
-
-    /// Add `provider` as providing `name` at `version`.
-    fn add_provider(&mut self, name: &PackageName, provider: Provider, version: &Version) {
-        self.providers
-            .entry(name.clone())
-            .or_default()
-            .push((provider, version.clone()));
-    }
+/// Each one points at the package by its name, even a virtual one. The graph finds out
+/// a name is virtual when PubGrub first asks for its versions.
+#[rustfmt::skip]
+fn required(
+    requirements: &[(PackageName, Constraint)],
+) -> impl Iterator<Item = (PubGrubPackage, Ranges<Version>)> {
+    requirements
+        .iter()
+        .map(|(name, constraint)| (PubGrubPackage::Package(name.clone()), constraint_to_range(constraint)))
 }
 
-/// The version offered for the `index`-th provider of a name.
+/// `edges` in package order, with two edges to one package merged into one.
 ///
-/// The fourth segment carries the index, which tells apart several providers at one
-/// provided version: two providers at `1.0.0` come back as `1.0` and `1.0.0.1`. That
-/// keeps every synthetic version inside any `^1.0` or `>=1.0` range.
-///
-/// The segment is overwritten rather than appended, so a provided `1.2.3.4` at index 2
-/// becomes `1.2.3.2`. A range doesn't tell versions that precise apart anyway. A branch
-/// has no segment to carry the index, so two providers at one branch share a version,
-/// and the first of them answers for it.
-fn synthetic_version(version: &Version, index: usize) -> Version {
-    match version {
-        Version::Numeric(v) => {
-            let mut segments = v.segments;
-            segments[3] = index as u64;
-            Version::Numeric(NumericVersion {
-                segments,
-                stability: v.stability,
-                stability_seq: v.stability_seq,
-                precision: 0,
-            })
-        }
-        Version::Branch(_) => version.clone(),
+/// The solver breaks ties between equally ranked packages by the order it first saw them.
+/// Dependency lists don't arrive in a fixed order, so without sorting, the same project
+/// could resolve differently from one run to the next. Two edges to one package, such as
+/// a requirement and a locked pin, have to both hold, so their ranges are intersected.
+fn edges(edges: impl IntoIterator<Item = (PubGrubPackage, Ranges<Version>)>) -> Edges {
+    let mut edges: Vec<_> = edges.into_iter().collect();
+    edges.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+    let mut merged: pubgrub::Map<PubGrubPackage, Ranges<Version>> = pubgrub::Map::default();
+    for (package, range) in edges {
+        merged
+            .entry(package)
+            .and_modify(|existing| *existing = existing.intersection(&range))
+            .or_insert(range);
     }
+
+    merged.into_iter().collect()
 }

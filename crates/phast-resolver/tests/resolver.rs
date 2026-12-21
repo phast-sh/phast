@@ -587,7 +587,6 @@ async fn a_conflict_at_self_version_resolves_to_the_root_version() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "fails until the solver enforces a dependency's conflicts"]
 async fn a_dependency_conflict_keeps_the_versions_it_excludes() {
     // Pest 4.7.8 is built against PHPUnit 12.5.33 and breaks on anything newer.
     let mut provider = MemoryProvider::new();
@@ -612,6 +611,34 @@ async fn a_dependency_conflict_keeps_the_versions_it_excludes() {
     assert_eq!(result[&package("phpunit/phpunit")], stable(12, 5, 33));
 }
 
+#[tokio::test]
+async fn a_conflict_read_after_the_package_it_excludes_still_holds() {
+    // Mailer 8.2 needs console 8.2. Console sorts first, so the solver settles on
+    // console 7.4 before it reads mailer and learns about the conflict.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("symfony/console", stable(7, 4, 0), vec![]);
+    provider.add_package("symfony/mailer", stable(8, 1, 0), vec![]);
+    provider.add_package("symfony/mailer", stable(8, 2, 0), vec![]);
+    provider.add_conflict(
+        "symfony/mailer",
+        &stable(8, 2, 0),
+        "symfony/console",
+        parse_constraint("<8.2").unwrap(),
+    );
+
+    let result = run(
+        provider,
+        vec![
+            requirement("symfony/console", "^7.4"),
+            requirement("symfony/mailer", "^8.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result[&package("symfony/mailer")], stable(8, 1, 0));
+}
+
 // ---------------------------------------------------------------------------
 // Reporting a solve that cannot succeed
 // ---------------------------------------------------------------------------
@@ -630,6 +657,35 @@ async fn a_dependency_no_release_satisfies_is_a_conflict() {
     let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
 
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_dependency_that_conflicts_with_what_it_requires_names_the_rule() {
+    // Pest requires a PHPUnit newer than 12.5.47 and conflicts with anything above 12.5.33.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("phpunit/phpunit", stable(12, 5, 33), vec![]);
+    provider.add_package("phpunit/phpunit", stable(12, 5, 47), vec![]);
+    provider.add_package(
+        "pestphp/pest",
+        stable(4, 7, 8),
+        vec![dependency("phpunit/phpunit", "^12.5.47")],
+    );
+    provider.add_conflict(
+        "pestphp/pest",
+        &stable(4, 7, 8),
+        "phpunit/phpunit",
+        parse_constraint(">12.5.33").unwrap(),
+    );
+
+    let result = run(provider, vec![requirement("pestphp/pest", "^4.0")]).await;
+
+    let Err(ResolveError::Conflict(message)) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert!(
+        message.contains("pestphp/pest 4.7.8 conflicts with phpunit/phpunit >12.5.33"),
+        "{message}",
+    );
 }
 
 #[tokio::test]
