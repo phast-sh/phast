@@ -67,8 +67,8 @@ Linux download. Your base image provides PHP, which Phast uses to run scripts.
 digest:
 
 ```dockerfile
-COPY --from=ghcr.io/phast-sh/phast:0.1.2 /phast /bin/
-COPY --from=ghcr.io/phast-sh/phast:0.1.2@sha256:<digest> /phast /bin/
+COPY --from=ghcr.io/phast-sh/phast:0.1.3 /phast /bin/
+COPY --from=ghcr.io/phast-sh/phast:0.1.3@sha256:<digest> /phast /bin/
 ```
 
 ## Requirements

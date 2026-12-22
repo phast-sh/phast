@@ -40,9 +40,9 @@ deletes the offending cache entry and fails the install; the next run re-downloa
 clean copy.
 
 If a registry publishes *no* checksum for a package, it is installed without
-verification, and Phast does not yet say which packages those were. Packagist dist
-entries almost always carry a checksum; a missing one most often means a custom or
-misconfigured registry.
+verification. `phast install -v` says how many packages that was. Packagist publishes no
+checksum for packages hosted on GitHub, which is most of them, so Phast doesn't warn about
+it without `-v`.
 
 ## Checking for known vulnerabilities
 
