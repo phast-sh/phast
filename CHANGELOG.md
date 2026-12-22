@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.3](https://github.com/phast-sh/phast/releases/tag/v0.1.3)
+
+Released on 2026-12-22.
+
+### Features
+
+- Publish a Docker image to copy Phast into PHP images ([#44](https://github.com/phast-sh/phast/pull/44))
+- Support inline aliases like "dev-develop as 5.0.0" in a requirement ([#53](https://github.com/phast-sh/phast/pull/53)), reported by @tormjens in [#37](https://github.com/phast-sh/phast/pull/37)
+
+### Bug fixes
+
+- Report packages installed without a checksum ([#48](https://github.com/phast-sh/phast/pull/48))
+- Offer a vcs repository's tags newest first, before its branches ([#50](https://github.com/phast-sh/phast/pull/50))
+- Report a dependency not offered by any registry, instead of dropping it ([#51](https://github.com/phast-sh/phast/pull/51))
+- Require the branch for a dependency's inline alias ([#55](https://github.com/phast-sh/phast/pull/55)), reported by @tormjens in [#53](https://github.com/phast-sh/phast/pull/53)
+- Honor every package's conflict rules, not only the root's ([#62](https://github.com/phast-sh/phast/pull/62), [#66](https://github.com/phast-sh/phast/pull/66)), reported by @rabin-io in [#57](https://github.com/phast-sh/phast/issues/57)
+- Read `==`, `=` and `<>` in version constraints, so a project requiring `roave/security-advisories` resolves ([#66](https://github.com/phast-sh/phast/pull/66))
+
 ## [0.1.2](https://github.com/phast-sh/phast/releases/tag/v0.1.2)
 
 Released on 2026-11-27.
