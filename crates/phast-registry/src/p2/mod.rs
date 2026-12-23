@@ -96,6 +96,10 @@ pub struct P2Version {
     #[serde(default)]
     pub autoload: HashMap<String, Value>,
 
+    /// Packages that this version conflicts with: package name to constraint string.
+    #[serde(default)]
+    pub conflict: HashMap<String, String>,
+
     /// Packages that this version replaces: package name to version constraint.
     #[serde(default)]
     pub replace: HashMap<String, String>,

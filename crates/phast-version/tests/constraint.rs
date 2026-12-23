@@ -230,6 +230,24 @@ fn parses_ne() {
     );
 }
 
+#[test]
+fn parses_angle_brackets_as_ne() {
+    assert_eq!(
+        parse_constraint("<>1.5").unwrap(),
+        comparison(Op::Ne, stable(1, 5, 0)),
+    );
+}
+
+#[test]
+fn parses_double_equals_as_exact() {
+    assert_eq!(parse_constraint("==5.0.2").unwrap(), exact(stable(5, 0, 2)));
+}
+
+#[test]
+fn parses_equals_as_exact() {
+    assert_eq!(parse_constraint("=5.0.2").unwrap(), exact(stable(5, 0, 2)));
+}
+
 // ---------------------------------------------------------------------------
 // Comparison with space between operator and version
 // ---------------------------------------------------------------------------

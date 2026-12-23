@@ -24,10 +24,12 @@ Phast supports Composer's full constraint language:
 | `>=1.0 <2.0`      | Range (space or comma is AND)              | as written                             |
 | `1.0 - 2.0`       | Hyphen range                               | `>=1.0 <2.1`                           |
 | `1.0 \|\| 2.0`    | OR                                         | union                                  |
-| `!=1.5`           | Exclusion                                  | everything but 1.5                     |
+| `=1.5` / `==1.5`  | Exactly this version, like plain `1.5`     | 1.5 only                               |
+| `!=1.5` / `<>1.5` | Exclusion                                  | everything but 1.5                     |
 | `*`               | Anything                                   | full range                             |
 | `dev-main`        | A branch, matched exactly                  | that branch only                       |
 | `^2.0@dev`        | Range + a stability floor for this package | `>=2.0.0 <3.0.0`, dev releases allowed |
+| `dev-fix as 1.0`  | A branch, counted as a version             | that branch, solved as `1.0`           |
 
 Notes that trip people up:
 
@@ -39,6 +41,26 @@ Notes that trip people up:
 - **Version spellings**: `v1.2.3`, `1.2.3.4` (four segments), and stability suffixes in
   any spelling (`1.0.0-beta1`, `1.0.0-beta.1`, `1.0.0beta1`) all parse and compare
   correctly.
+
+### Inline aliases
+
+Sometimes a fix exists only on a branch, while another package requires a version. Say you
+want `monolog/monolog`'s `dev-main`, and `symfony/monolog-bridge` requires `^3`. An inline
+alias installs the branch and counts it as a version while resolving:
+
+```toml
+[require]
+"monolog/monolog"        = "dev-main as 3.9.0"
+"symfony/monolog-bridge" = "^8.0"
+```
+
+- The lock records `dev-main` at its commit, and a later `phast update` keeps it.
+- A release at the alias version is never installed in its place. If the branch doesn't
+  exist, resolution fails.
+- Only your own manifests can alias: the root and its workspace members. In a package you
+  install, `"dev-main as 3.9.0"` just means `dev-main`.
+- Each side has to be one version. `^1.0 as 2.0.0` is refused, and so is a version aliased
+  as itself.
 
 ## Stability
 
@@ -143,9 +165,18 @@ Phast could not find compatible versions for your requirements
        · symfony/http-foundation[>=7.0, <8.0] requires symfony/polyfill-mbstring[>=1.1, <2.0]
 ```
 
+A package's `conflict` rule is named directly when it is the reason:
+
+```
+Phast could not find compatible versions for your requirements
+ ╰─▶ enshrined/svg-sanitize has incompatible constraints:
+       · your project requires enshrined/svg-sanitize[<=0.22]
+       · roave/security-advisories dev-latest conflicts with enshrined/svg-sanitize <=0.22
+```
+
 Other failure shapes are reported just as directly: a package that does not exist on
-any configured registry, or one that exists but has no version satisfying the combined
-constraints. `phast why <package>` is the companion tool for understanding where a
+any configured registry, even when only one of your dependencies requires it, or one
+that exists but has no version satisfying the combined constraints. `phast why <package>` is the companion tool for understanding where a
 problematic requirement comes from.
 
 ## Performance

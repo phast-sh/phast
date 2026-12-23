@@ -17,10 +17,10 @@ use serde_json::Value as JsonValue;
 
 /// A package resolved entirely from an inline `[sources]` definition.
 ///
-/// The spec is self-describing (name, version, git source, optional `require`),
-/// so resolution needs no network: `versions` and `metadata` answer from the spec.
-/// Only installation fetches the archive, whose dist is synthesized from the git
-/// source via the same host machinery as [`VcsProvider`](super::VcsProvider).
+/// The spec is self-describing (name, version, git source, optional `require` and
+/// `conflict`), so resolution needs no network: `versions` and `metadata` answer
+/// from the spec. Only installation fetches the archive, whose dist is synthesized
+/// from the git source via the same host machinery as [`VcsProvider`](super::VcsProvider).
 #[derive(Clone)]
 pub struct InlineProvider {
     /// Declared package name.
@@ -29,6 +29,8 @@ pub struct InlineProvider {
     version: Version,
     /// Runtime dependencies declared inline, resolved to constraints.
     require: Vec<(PackageName, Constraint)>,
+    /// Packages this one conflicts with, declared inline.
+    conflict: Vec<(PackageName, Constraint)>,
     /// Archive to fetch at install time, synthesized from the git source.
     dist: DistSection,
     /// Git source recorded in the lock.
@@ -69,7 +71,8 @@ impl InlineProvider {
             .with_context(|| format!("inline package '{}' declares no version", package_name.as_str()))?;
         let version = parse_declared_version(version)
             .with_context(|| format!("invalid version for inline package '{}'", package_name.as_str()))?;
-        let require = inline_require(package.get("require"), &version)?;
+        let require  = inline_constraints(package, &version, "require")?;
+        let conflict = inline_constraints(package, &version, "conflict")?;
 
         let src = package
             .get("source");
@@ -92,6 +95,7 @@ impl InlineProvider {
             name: package_name,
             version,
             require,
+            conflict,
             dist: host.dist(reference),
             source,
             package_type,
@@ -147,6 +151,7 @@ impl Provider for InlineProvider {
             version: version.clone(),
             require: self.require.clone(),
             require_dev: vec![],
+            conflict: self.conflict.clone(),
             replace: vec![],
             provide: vec![],
         })
@@ -168,13 +173,14 @@ impl Lockable for InlineProvider {
     }
 }
 
-/// Parse an inline package's `require` map. `version` is the package's own version,
-/// which `self.version` is replaced with.
-fn inline_require(
-    value: Option<&JsonValue>,
+/// Parse an inline package's `section` map, such as `require` or `conflict`.
+/// `version` is the package's own version, which `self.version` is replaced with.
+fn inline_constraints(
+    package: &JsonValue,
     version: &Version,
+    section: &str,
 ) -> anyhow::Result<Vec<(PackageName, Constraint)>> {
-    let Some(map) = value.and_then(JsonValue::as_object) else {
+    let Some(map) = package.get(section).and_then(JsonValue::as_object) else {
         return Ok(vec![]);
     };
 
@@ -182,7 +188,7 @@ fn inline_require(
         .map(|(name, constraint)| {
             let constraint = constraint
                 .as_str()
-                .with_context(|| format!("require constraint for '{name}' must be a string"))?;
+                .with_context(|| format!("{section} constraint for '{name}' must be a string"))?;
             convert_dependency(name, constraint, version)
         })
         .collect()

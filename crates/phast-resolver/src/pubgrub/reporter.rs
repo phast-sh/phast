@@ -14,7 +14,8 @@
 //! `<root>` becomes the project, and the `-dev` suffix and the synthetic
 //! `0.0.0.0` root version are dropped.
 
-use crate::provider::pubgrub::PubGrubPackage;
+use super::PubGrubPackage;
+use crate::solve::ConflictRule;
 
 use std::fmt::{Display, Formatter, Result};
 
@@ -47,6 +48,8 @@ pub struct NoSolutionReport {
 pub enum Conflict {
     /// Two or more parties require incompatible version ranges of the same package.
     Version(VersionConflict),
+    /// A conflict rule rules out every version of a package that its requirers allow.
+    Rule(RuleConflict),
     /// A required package no source offers at all.
     NotFound { package: String },
     /// The package exists but no version satisfies the combined constraints.
@@ -65,8 +68,19 @@ pub struct VersionConflict {
     pub sources: Vec<ConstraintSource>,
 }
 
+/// The package a conflict rule excludes, what requires it, and the rule itself.
+#[derive(Debug)]
+pub struct RuleConflict {
+    /// The name of the package the rule excludes.
+    pub package: String,
+    /// Every party that requires `package`, one entry per requirer.
+    pub sources: Vec<ConstraintSource>,
+    /// The rule, written as a sentence: `vendor/a 1.0.0 conflicts with vendor/b >=2.0`.
+    pub rule: String,
+}
+
 /// One party that requires the conflicting package at a specific range.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConstraintSource {
     /// `"your project"` for root, or `"vendor/pkg[>=x, <y]"` for a dependency.
     pub requirer: String,
@@ -87,14 +101,11 @@ impl Display for NoSolutionReport {
 fn write_conflict(f: &mut Formatter<'_>, conflict: &Conflict) -> Result {
     match conflict {
         Conflict::Version(conflict) => {
-            writeln!(f, " ╰─▶ {} has incompatible constraints:", conflict.package)?;
-            for src in &conflict.sources {
-                writeln!(
-                    f,
-                    "       · {} requires {}[{}]",
-                    src.requirer, conflict.package, src.range
-                )?;
-            }
+            write_sources(f, &conflict.package, &conflict.sources)?;
+        }
+        Conflict::Rule(conflict) => {
+            write_sources(f, &conflict.package, &conflict.sources)?;
+            writeln!(f, "       · {}", conflict.rule)?;
         }
         Conflict::NotFound { package } => {
             writeln!(f, " ╰─▶ {package} is not available on Packagist")?;
@@ -109,9 +120,22 @@ fn write_conflict(f: &mut Formatter<'_>, conflict: &Conflict) -> Result {
     Ok(())
 }
 
+/// Write the line naming `package`, then one line for each party that requires it.
+fn write_sources(f: &mut Formatter<'_>, package: &str, sources: &[ConstraintSource]) -> Result {
+    writeln!(f, " ╰─▶ {package} has incompatible constraints:")?;
+    for src in sources {
+        writeln!(
+            f,
+            "       · {} requires {}[{}]",
+            src.requirer, package, src.range
+        )?;
+    }
+    Ok(())
+}
+
 /// Walk the derivation tree and extract the first recognizable conflict.
 fn extract_conflict(tree: &DerivationTree<PubGrubPackage, Ranges<Version>, String>) -> Conflict {
-    if let Some(conflict) = find_conflict(tree) {
+    if let Some(conflict) = find_conflict(tree, tree) {
         return conflict;
     }
 
@@ -124,68 +148,114 @@ fn extract_conflict(tree: &DerivationTree<PubGrubPackage, Ranges<Version>, Strin
     Conflict::Unknown(message)
 }
 
+/// Find the first recognizable conflict in `tree`, a subtree of `whole`.
+///
+/// `whole` is the full tree. A rule clash needs it, because the requirement that
+/// holds the excluded package in place usually sits in another branch.
+#[rustfmt::skip]
 fn find_conflict(
     tree: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
+    whole: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
 ) -> Option<Conflict> {
     match tree {
-        DerivationTree::External(external) => conflict_from_external(external),
+        DerivationTree::External(external) => {
+            conflict_from_external(external)
+        },
         DerivationTree::Derived(derived) => {
-            // Try to detect a version conflict at this node first.
-            if let Some(conflict) = try_version_conflict(&derived.cause1, &derived.cause2) {
-                return Some(Conflict::Version(conflict));
+            // Try to detect a clash at this node first.
+            if let Some(conflict) = try_shared_dependency(
+                &derived.cause1,
+                &derived.cause2,
+                whole,
+            ) {
+                return Some(conflict);
             }
             // Otherwise recurse into both subtrees, left first.
-            find_conflict(&derived.cause1).or_else(|| find_conflict(&derived.cause2))
+            find_conflict(&derived.cause1, whole).or_else(|| find_conflict(&derived.cause2, whole))
         }
     }
 }
 
-/// Try to extract a `VersionConflict` from two child trees.
+/// Try to extract a conflict from two child trees that require the same package.
 ///
-/// Succeeds when both subtrees contain `FromDependencyOf` leaves that
-/// constrain the same dependency package, meaning two parties demand
-/// incompatible ranges of it.
-fn try_version_conflict(
+/// When the shared package is a real one, two parties demand incompatible ranges of
+/// it. When it's a conflict rule, the rule excludes every version its requirers allow.
+#[rustfmt::skip]
+fn try_shared_dependency(
     left: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
     right: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
-) -> Option<VersionConflict> {
-    let mut left_named: Vec<(String, ConstraintSource)> = Vec::new();
-    let mut right_named: Vec<(String, ConstraintSource)> = Vec::new();
+    whole: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
+) -> Option<Conflict> {
+    let mut left_named = Vec::new();
+    let mut right_named = Vec::new();
 
     collect_named_dep_sources(left, &mut left_named);
     collect_named_dep_sources(right, &mut right_named);
 
-    if left_named.is_empty() || right_named.is_empty() {
-        return None;
-    }
-
-    // Find the first package name that appears in both sides.
-    for (left_name, left_src) in &left_named {
-        if let Some((_, right_src)) = right_named
+    // Find the first package that appears in both sides.
+    let (shared, left_src, right_src) = left_named.iter().find_map(|(left_dep, left_src)| {
+        right_named
             .iter()
-            .find(|(right_name, _)| right_name == left_name)
-        {
-            return Some(VersionConflict {
-                package: left_name.clone(),
-                sources: vec![left_src.clone(), right_src.clone()],
-            });
+            .find(|(right_dep, _)| right_dep == left_dep)
+            .map(|(_, right_src)| (*left_dep, left_src, right_src))
+    })?;
+
+    match shared {
+        PubGrubPackage::Conflict(rule) => {
+            Some(Conflict::Rule(rule_conflict(rule, whole)))
+        },
+        _ => {
+            Some(Conflict::Version(version_conflict(shared, left_src, right_src)))
+        },
+    }
+}
+
+/// The report for `package`: the two parties that require incompatible ranges of it.
+fn version_conflict(
+    package: &PubGrubPackage,
+    left: &ConstraintSource,
+    right: &ConstraintSource,
+) -> VersionConflict {
+    VersionConflict {
+        package: package_label(package),
+        sources: vec![left.clone(), right.clone()],
+    }
+}
+
+/// The report for `rule`: every party in `whole` that requires the package it excludes.
+fn rule_conflict(
+    rule: &ConflictRule,
+    whole: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
+) -> RuleConflict {
+    let mut named = Vec::new();
+    collect_named_dep_sources(whole, &mut named);
+
+    let mut sources: Vec<ConstraintSource> = Vec::new();
+    for (dep, src) in named {
+        let requires_excluded =
+            matches!(dep, PubGrubPackage::Package(name) if name == rule.excluded());
+        if requires_excluded && !sources.contains(&src) {
+            sources.push(src);
         }
     }
 
-    None
+    RuleConflict {
+        package: rule.excluded().to_string(),
+        sources,
+        rule: rule.to_string(),
+    }
 }
 
-/// Collect (dependency_package_name, ConstraintSource) pairs from `FromDependencyOf` leaves.
-fn collect_named_dep_sources(
-    tree: &DerivationTree<PubGrubPackage, Ranges<Version>, String>,
-    output: &mut Vec<(String, ConstraintSource)>,
+/// Collect `(dependency, ConstraintSource)` pairs from `FromDependencyOf` leaves.
+fn collect_named_dep_sources<'a>(
+    tree: &'a DerivationTree<PubGrubPackage, Ranges<Version>, String>,
+    output: &mut Vec<(&'a PubGrubPackage, ConstraintSource)>,
 ) {
     match tree {
         DerivationTree::External(External::FromDependencyOf(pkg, pkg_range, dep, dep_range)) => {
-            let dep_name = package_label(dep).to_string();
             let requirer = format_requirer(pkg, pkg_range);
             let range = format_range(dep_range);
-            output.push((dep_name, ConstraintSource { requirer, range }));
+            output.push((dep, ConstraintSource { requirer, range }));
         }
         DerivationTree::Derived(derived) => {
             collect_named_dep_sources(&derived.cause1, output);
@@ -196,17 +266,20 @@ fn collect_named_dep_sources(
 }
 
 /// Convert a single `External` node to a `Conflict`, if applicable.
+#[rustfmt::skip]
 fn conflict_from_external(
     ext: &External<PubGrubPackage, Ranges<Version>, String>,
 ) -> Option<Conflict> {
     match ext {
         External::NoVersions(package, range) => {
-            let package = package_label(package).to_string();
+            let label = package_label(package);
             if *range == Ranges::full() {
-                Some(Conflict::NotFound { package })
+                Some(Conflict::NotFound {
+                    package: label,
+                })
             } else {
                 Some(Conflict::NoMatch {
-                    package,
+                    package: label,
                     range: format_range(range),
                 })
             }
@@ -230,14 +303,16 @@ fn conflict_from_external(
             if !matches!(package, PubGrubPackage::Root) {
                 return None;
             }
+
+            let label = package_label(dependency);
             if *dependency_range == Ranges::empty() {
                 Some(Conflict::NoMatch {
-                    package: package_label(dependency).to_string(),
+                    package: label,
                     range: "your project's requirements".to_string(),
                 })
             } else {
                 Some(Conflict::NoMatch {
-                    package: package_label(dependency).to_string(),
+                    package: label,
                     range: format_range(dependency_range),
                 })
             }
@@ -245,11 +320,12 @@ fn conflict_from_external(
     }
 }
 
-/// Display a package as `"your project"` (root) or its name.
-fn package_label(package: &PubGrubPackage) -> &str {
+/// Display a package as `"your project"` (root), its name, or the conflict rule it stands for.
+fn package_label(package: &PubGrubPackage) -> String {
     match package {
-        PubGrubPackage::Root => ROOT_PKG_LABEL,
-        PubGrubPackage::Package(name) => name.as_str(),
+        PubGrubPackage::Root => ROOT_PKG_LABEL.to_string(),
+        PubGrubPackage::Package(name) => name.to_string(),
+        PubGrubPackage::Conflict(rule) => rule.to_string(),
     }
 }
 
@@ -261,6 +337,7 @@ fn package_label(package: &PubGrubPackage) -> &str {
 fn format_requirer(package: &PubGrubPackage, range: &Ranges<Version>) -> String {
     match package {
         PubGrubPackage::Root => ROOT_PKG_LABEL.to_string(),
+        PubGrubPackage::Conflict(rule) => rule.to_string(),
         PubGrubPackage::Package(name) => {
             if *range == Ranges::full() {
                 name.as_str().to_string()

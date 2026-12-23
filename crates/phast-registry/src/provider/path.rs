@@ -163,7 +163,7 @@ impl Provider for PathProvider {
         }
     }
 
-    /// Return the package's `require`, `replace` and `provide` from its manifest.
+    /// Return the package's `require`, `conflict`, `replace` and `provide` from its manifest.
     ///
     /// Dev dependencies are not included: like any installed dependency, a path
     /// package's `require-dev` is never resolved.
@@ -178,6 +178,12 @@ impl Provider for PathProvider {
         let require = self
             .manifest
             .require
+            .iter()
+            .map(|(n, s)| (n.clone(), s.resolve(&self.version)))
+            .collect();
+        let conflict = self
+            .manifest
+            .conflict
             .iter()
             .map(|(n, s)| (n.clone(), s.resolve(&self.version)))
             .collect();
@@ -199,6 +205,7 @@ impl Provider for PathProvider {
             version: self.version.clone(),
             require,
             require_dev: vec![],
+            conflict,
             replace,
             provide,
         })

@@ -7,5 +7,5 @@
 mod constraint;
 mod version;
 
-pub use constraint::{implied_stability, parse_constraint, parse_requirement};
+pub use constraint::{implied_stability, parse_alias, parse_constraint, parse_requirement};
 pub use version::{parse_branch_alias, parse_declared_version, parse_version};

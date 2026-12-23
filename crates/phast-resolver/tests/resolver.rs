@@ -37,6 +37,15 @@ fn requirement(name: &str, constraint: &str) -> Requirement {
     }
 }
 
+/// A `[require]` entry on `name` written as an inline alias.
+fn alias(name: &str, spec: &str) -> Requirement {
+    Requirement {
+        name: package(name),
+        spec: spec.parse().unwrap(),
+        is_dev: false,
+    }
+}
+
 /// The same as a `[require-dev]` entry, which is what makes the solve two-pass.
 fn dev_requirement(name: &str, constraint: &str) -> Requirement {
     Requirement {
@@ -183,12 +192,12 @@ async fn a_provide_declaration_satisfies_a_virtual_requirement() {
         stable(1, 0, 0),
         vec![dependency("virtual/iface", "^1.0")],
     );
-    provider.add_package_full(
+    provider.add_package("vendor/provider", stable(1, 0, 0), vec![]);
+    provider.add_provide(
         "vendor/provider",
+        &stable(1, 0, 0),
+        "virtual/iface",
         stable(1, 0, 0),
-        vec![],
-        vec![("virtual/iface".to_owned(), stable(1, 0, 0))],
-        vec![],
     );
 
     let solution = run(
@@ -219,12 +228,12 @@ async fn a_replace_declaration_satisfies_a_requirement_for_the_replaced_package(
         stable(1, 0, 0),
         vec![dependency("vendor/old-api", "^1.0")],
     );
-    provider.add_package_full(
+    provider.add_package("vendor/new-impl", stable(1, 0, 0), vec![]);
+    provider.add_replace(
         "vendor/new-impl",
+        &stable(1, 0, 0),
+        "vendor/old-api",
         stable(1, 0, 0),
-        vec![],
-        vec![],
-        vec![("vendor/old-api".to_owned(), stable(1, 0, 0))],
     );
 
     let solution = run(
@@ -256,12 +265,12 @@ async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
         stable(1, 0, 0),
         vec![dependency("illuminate/auth", "^11.0")],
     );
-    provider.add_package_full(
+    provider.add_package("laravel/framework", stable(11, 0, 0), vec![]);
+    provider.add_replace(
         "laravel/framework",
+        &stable(11, 0, 0),
+        "illuminate/auth",
         stable(11, 0, 0),
-        vec![],
-        vec![],
-        vec![("illuminate/auth".to_owned(), stable(11, 0, 0))],
     );
 
     let solution = run(
@@ -283,12 +292,12 @@ async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
 #[tokio::test]
 async fn a_package_that_replaces_itself_still_resolves() {
     let mut provider = MemoryProvider::new();
-    provider.add_package_full(
+    provider.add_package("barryvdh/laravel-debugbar", stable(4, 4, 5), vec![]);
+    provider.add_replace(
+        "barryvdh/laravel-debugbar",
+        &stable(4, 4, 5),
         "barryvdh/laravel-debugbar",
         stable(4, 4, 5),
-        vec![],
-        vec![],
-        vec![("barryvdh/laravel-debugbar".to_owned(), stable(4, 4, 5))],
     );
 
     let solution = run(
@@ -308,12 +317,12 @@ async fn a_package_that_replaces_itself_still_resolves() {
 #[ignore = "fails while the version fetch in prioritize is commented out"]
 async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
     let mut provider = MemoryProvider::new();
-    provider.add_package_full(
+    provider.add_package("guzzlehttp/guzzle", stable(7, 16, 1), vec![]);
+    provider.add_provide(
         "guzzlehttp/guzzle",
-        stable(7, 16, 1),
-        vec![],
-        vec![("psr/http-client-implementation".to_owned(), stable(1, 0, 0))],
-        vec![],
+        &stable(7, 16, 1),
+        "psr/http-client-implementation",
+        stable(1, 0, 0),
     );
     provider.add_package(
         "openai-php/client",
@@ -328,15 +337,12 @@ async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
         stable(1, 3, 0),
         vec![dependency("php-http/discovery", "^1.19")],
     );
-    provider.add_package_full(
+    provider.add_package("php-http/discovery", stable(1, 20, 0), vec![]);
+    provider.add_provide(
         "php-http/discovery",
+        &stable(1, 20, 0),
+        "psr/http-client-implementation",
         stable(1, 20, 0),
-        vec![],
-        vec![(
-            "psr/http-client-implementation".to_owned(),
-            stable(1, 20, 0),
-        )],
-        vec![],
     );
 
     let solution = run(
@@ -577,6 +583,63 @@ async fn a_conflict_at_self_version_resolves_to_the_root_version() {
 }
 
 // ---------------------------------------------------------------------------
+// Versions a dependency forbids
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_dependency_conflict_keeps_the_versions_it_excludes() {
+    // Pest 4.7.8 is built against PHPUnit 12.5.33 and breaks on anything newer.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("phpunit/phpunit", stable(12, 5, 33), vec![]);
+    provider.add_package("phpunit/phpunit", stable(12, 5, 47), vec![]);
+    provider.add_package(
+        "pestphp/pest",
+        stable(4, 7, 8),
+        vec![dependency("phpunit/phpunit", "^12.5.33")],
+    );
+    provider.add_conflict(
+        "pestphp/pest",
+        &stable(4, 7, 8),
+        "phpunit/phpunit",
+        parse_constraint(">12.5.33").unwrap(),
+    );
+
+    let result = run(provider, vec![requirement("pestphp/pest", "^4.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("phpunit/phpunit")], stable(12, 5, 33));
+}
+
+#[tokio::test]
+async fn a_conflict_read_after_the_package_it_excludes_still_holds() {
+    // Mailer 8.2 needs console 8.2. Console sorts first, so the solver settles on
+    // console 7.4 before it reads mailer and learns about the conflict.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("symfony/console", stable(7, 4, 0), vec![]);
+    provider.add_package("symfony/mailer", stable(8, 1, 0), vec![]);
+    provider.add_package("symfony/mailer", stable(8, 2, 0), vec![]);
+    provider.add_conflict(
+        "symfony/mailer",
+        &stable(8, 2, 0),
+        "symfony/console",
+        parse_constraint("<8.2").unwrap(),
+    );
+
+    let result = run(
+        provider,
+        vec![
+            requirement("symfony/console", "^7.4"),
+            requirement("symfony/mailer", "^8.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result[&package("symfony/mailer")], stable(8, 1, 0));
+}
+
+// ---------------------------------------------------------------------------
 // Reporting a solve that cannot succeed
 // ---------------------------------------------------------------------------
 
@@ -592,7 +655,116 @@ async fn a_dependency_no_release_satisfies_is_a_conflict() {
     provider.add_package("vendor/b", stable(2, 0, 0), vec![]);
 
     let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
+
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_dependency_that_conflicts_with_what_it_requires_names_the_rule() {
+    // Pest requires a PHPUnit newer than 12.5.47 and conflicts with anything above 12.5.33.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("phpunit/phpunit", stable(12, 5, 33), vec![]);
+    provider.add_package("phpunit/phpunit", stable(12, 5, 47), vec![]);
+    provider.add_package(
+        "pestphp/pest",
+        stable(4, 7, 8),
+        vec![dependency("phpunit/phpunit", "^12.5.47")],
+    );
+    provider.add_conflict(
+        "pestphp/pest",
+        &stable(4, 7, 8),
+        "phpunit/phpunit",
+        parse_constraint(">12.5.33").unwrap(),
+    );
+
+    let result = run(provider, vec![requirement("pestphp/pest", "^4.0")]).await;
+
+    let Err(ResolveError::Conflict(message)) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert!(
+        message.contains("╰─▶ phpunit/phpunit has incompatible constraints:"),
+        "missing conflict line: {message}",
+    );
+    assert!(
+        message.contains("· pestphp/pest[4.7.8] requires phpunit/phpunit[>=12.5.47, <13.0]"),
+        "missing requirement: {message}",
+    );
+    assert!(
+        message.contains("· pestphp/pest 4.7.8 conflicts with phpunit/phpunit >12.5.33"),
+        "missing rule: {message}",
+    );
+}
+
+#[tokio::test]
+async fn a_root_conflict_with_what_it_requires_names_the_rule() {
+    // The project requires vendor/a ^2.0 and conflicts with anything from 2.0 up.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("vendor/a", stable(2, 0, 0), vec![]);
+
+    let result = resolution(
+        provider,
+        vec![requirement("vendor/a", "^2.0")],
+        ResolveOptions {
+            conflict: forbid("vendor/a", ">=2.0"),
+            ..ResolveOptions::default()
+        },
+    )
+    .await;
+
+    let Err(ResolveError::Conflict(message)) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert!(
+        message.contains("╰─▶ vendor/a has incompatible constraints:"),
+        "missing conflict line: {message}",
+    );
+    assert!(
+        message.contains("· your project requires vendor/a[>=2.0, <3.0]"),
+        "missing requirement: {message}",
+    );
+    assert!(
+        message.contains("· your project conflicts with vendor/a >=2.0"),
+        "missing rule: {message}",
+    );
+}
+
+#[tokio::test]
+async fn a_dependency_no_source_offers_is_unresolved() {
+    // a 1.0 requires ghost ^1.0, and nothing offers ghost or provides it.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/a",
+        stable(1, 0, 0),
+        vec![dependency("vendor/ghost", "^1.0")],
+    );
+
+    let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
+
+    assert!(matches!(result, Err(ResolveError::Unresolved(_))));
+}
+
+#[tokio::test]
+async fn a_missing_name_only_a_dropped_version_requires_is_not_reported() {
+    // The solve reads vendor/a 2.0, which requires vendor/ghost and a vendor/b
+    // that doesn't exist, then settles on 1.0, which requires neither.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("vendor/a", stable(1, 0, 0), vec![]);
+    provider.add_package(
+        "vendor/a",
+        stable(2, 0, 0),
+        vec![
+            dependency("vendor/ghost", "^1.0"),
+            dependency("vendor/b", "^9.0"),
+        ],
+    );
+    provider.add_package("vendor/b", stable(1, 0, 0), vec![]);
+
+    let result = run(provider, vec![requirement("vendor/a", ">=1.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("vendor/a")], stable(1, 0, 0));
 }
 
 #[tokio::test]
@@ -610,6 +782,7 @@ async fn two_root_requirements_that_cannot_both_hold_are_a_conflict() {
         ],
     )
     .await;
+
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
 }
 
@@ -748,6 +921,24 @@ async fn a_platform_version_below_the_floor_is_a_conflict() {
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
 }
 
+#[tokio::test]
+async fn a_platform_requirement_nothing_offers_is_not_reported() {
+    // No registry offers composer-plugin-api, and many plugins require it.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/plugin",
+        stable(1, 0, 0),
+        vec![dependency("composer-plugin-api", "^2.0")],
+    );
+
+    let result = run(provider, vec![requirement("vendor/plugin", "^1.0")])
+        .await
+        .unwrap();
+
+    assert_eq!(result[&package("vendor/plugin")], stable(1, 0, 0));
+    assert!(!result.contains_key(&package("composer-plugin-api")));
+}
+
 // ---------------------------------------------------------------------------
 // Splitting dev packages from production
 // ---------------------------------------------------------------------------
@@ -868,4 +1059,78 @@ async fn a_pin_for_a_known_dev_package_is_dropped_from_a_production_solve() {
         names(unfiltered.packages.keys()),
         ["vendor/a", "vendor/tool"],
     );
+}
+
+// ---------------------------------------------------------------------------
+// Installing a branch under an inline alias
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[rustfmt::skip]
+async fn an_inline_alias_installs_the_branch_not_the_release() {
+    // vendor/module has a 5.0.0 release and a develop branch. The root wants the branch,
+    // counted as 5.0.0, and vendor/consumer requires ^5.0.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/module",
+        stable(5, 0, 0),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/module",
+        Version::Branch("develop".to_owned()),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/consumer",
+        stable(1, 0, 0),
+        vec![dependency("vendor/module", "^5.0")],
+    );
+
+    let solution = run(
+        provider,
+        vec![
+            alias("vendor/module", "dev-develop as 5.0.0"),
+            requirement("vendor/consumer", "^1.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(solution[&package("vendor/module")], Version::Branch("develop".to_owned()));
+    assert_eq!(solution[&package("vendor/consumer")], stable(1, 0, 0));
+}
+
+#[tokio::test]
+#[rustfmt::skip]
+async fn an_inline_alias_resolves_with_its_branch_locked() {
+    // A selective update pins every other package at its locked version, and the lock
+    // holds the branch, not the alias.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/module",
+        stable(5, 0, 0),
+        vec![],
+    );
+    provider.add_package(
+        "vendor/module",
+        Version::Branch("develop".to_owned()),
+        vec![],
+    );
+
+    let result = resolution(
+        provider,
+        vec![alias("vendor/module", "dev-develop as 5.0.0")],
+        ResolveOptions {
+            locked_pins: HashMap::from([(
+                package("vendor/module"),
+                Version::Branch("develop".to_owned()),
+            )]),
+            ..ResolveOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.packages[&package("vendor/module")], Version::Branch("develop".to_owned()));
 }

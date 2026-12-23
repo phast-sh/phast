@@ -15,8 +15,11 @@
 use super::version::parse_version;
 
 use crate::constraint::{Constraint, ConstraintError, Op};
+use crate::spec::StabilityFlag;
 use crate::stability::Stability;
 use crate::version::{Version, VersionError};
+
+use std::num::ParseIntError;
 
 /// Parse a constraint expression into a `Constraint`.
 ///
@@ -81,15 +84,64 @@ pub fn parse_constraint(input: &str) -> Result<Constraint, ConstraintError> {
 }
 
 /// Parse a requirement value (a `require` / `require-dev` entry) into
-/// its constraint and any per-package `@stability` flag:
-/// - `^2.0@dev` yields `(Caret(2.0), Some(Dev))`
+/// its constraint and the stability it asks for:
+/// - `^2.0@dev` yields `(Caret(2.0), Some(Explicit(Dev)))`
+/// - `dev-master` yields `(Branch(master), Some(Implied(Dev)))`
 /// - `^2.0` yields `(Caret(2.0), None)`
 ///
 /// Same parse as [`parse_constraint`], but also returns the flag that
 /// `parse_constraint` discards (root requirements).
-pub fn parse_requirement(input: &str) -> Result<(Constraint, Option<Stability>), ConstraintError> {
-    let (_, min_stability) = split_stability_flag(input.trim());
-    Ok((parse_constraint(input)?, min_stability))
+#[rustfmt::skip]
+pub fn parse_requirement(input: &str) -> Result<(Constraint, Option<StabilityFlag>), ConstraintError> {
+    let (base, flag) = split_stability_flag(input.trim());
+
+    let stability = flag
+        .map(StabilityFlag::Explicit)
+        .or_else(|| implied_stability(base).map(StabilityFlag::Implied));
+
+    Ok((parse_constraint(input)?, stability))
+}
+
+/// Parse an inline alias, `dev-develop as 5.0.9999`, into the version that gets installed,
+/// the version it counts as, and the stability of the first one: its `@flag` when written
+/// (`dev-develop@dev as 5.0.9999`), else the stability it implies.
+///
+/// Each side has to be one version, so `^1.0 as 2.0.0` fails, and a version can't be
+/// aliased as itself.
+#[rustfmt::skip]
+pub fn parse_alias(input: &str) -> Result<(Version, Version, Option<StabilityFlag>), ConstraintError> {
+    let invalid = |e: VersionError| ConstraintError::Invalid(
+        input.to_owned(),
+        e.to_string(),
+    );
+
+    let Some((base, alias)) = input.split_once(" as ") else {
+        return Err(ConstraintError::Invalid(
+            input.to_owned(),
+            "expected `<version> as <version>`".to_owned(),
+        ));
+    };
+
+    let (base, flag)  = split_stability_flag(base.trim());
+    let base_version  = parse_version(base).map_err(invalid)?;
+    let alias_version = parse_version(alias.trim()).map_err(invalid)?;
+
+    if base_version == alias_version {
+        return Err(ConstraintError::Invalid(
+            input.to_owned(),
+            "a version can't be aliased as itself".to_owned(),
+        ));
+    }
+
+    let stability = flag
+        .map(StabilityFlag::Explicit)
+        .or_else(|| implied_stability(base).map(StabilityFlag::Implied));
+
+    Ok((
+        base_version,
+        alias_version,
+        stability,
+    ))
 }
 
 /// The stability a requirement implies by naming an unstable version, when it
@@ -140,7 +192,7 @@ fn parse_stability_term(input: &str) -> Option<Stability> {
 /// `^`, `~`, `*`, comparison operators, `dev-` branches, or an exact version.
 #[rustfmt::skip]
 fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
-    let map_err = |e: VersionError| ConstraintError::Invalid(
+    let invalid = |e: VersionError| ConstraintError::Invalid(
         input.to_string(),
         e.to_string(),
     );
@@ -159,13 +211,13 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
 
     // `^1.2` is a caret range: compatible with the given version up to the next major.
     if let Some(rest) = input.strip_prefix('^') {
-        let version = parse_version(rest).map_err(map_err)?;
+        let version = parse_version(rest).map_err(invalid)?;
         return Ok(Constraint::Caret(version));
     }
 
     // `~1.2` is a tilde range: compatible up to the next minor (or major if no minor given).
     if let Some(rest) = input.strip_prefix('~') {
-        let version = parse_version(rest).map_err(map_err)?;
+        let version = parse_version(rest).map_err(invalid)?;
         return Ok(Constraint::Tilde(version));
     }
 
@@ -174,12 +226,19 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
         return parse_wildcard(input);
     }
 
+    // `==5.0.2` and `=5.0.2` spell an exact version with an operator in front.
+    if let Some(rest) = input.strip_prefix("==").or_else(|| input.strip_prefix('=')) {
+        let version = parse_version(rest.trim()).map_err(invalid)?;
+        return Ok(Constraint::Exact(version));
+    }
+
     // `>=1.0`, `<2.0`, `!=1.5` and friends are explicit comparison operators.
     // Longer prefixes are checked first to avoid `>` matching `>=`.
     for (prefix, op) in [
         (">=", Op::Gte),
         ("<=", Op::Lte),
         ("!=", Op::Ne),
+        ("<>", Op::Ne),
         (">",  Op::Gt),
         ("<",  Op::Lt),
     ] {
@@ -187,7 +246,7 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
             continue;
         };
 
-        let version = parse_version(rest.trim()).map_err(map_err)?;
+        let version = parse_version(rest.trim()).map_err(invalid)?;
         return Ok(Constraint::Comparison(op, version));
     }
 
@@ -198,11 +257,12 @@ fn parse_single_term(input: &str) -> Result<Constraint, ConstraintError> {
 
     // Fallback: treat as an exact version. Any `@stability` flag was already
     // removed by `parse_constraint`, so the term is a bare version.
-    let version = parse_version(input).map_err(map_err)?;
+    let version = parse_version(input).map_err(invalid)?;
     Ok(Constraint::Exact(version))
 }
 
 /// Parse a wildcard constraint (`1.*` or `1.2.*`) into a `Constraint::Wildcard`.
+#[rustfmt::skip]
 fn parse_wildcard(input: &str) -> Result<Constraint, ConstraintError> {
     if input == "*" {
         return Ok(Constraint::Any);
@@ -214,9 +274,14 @@ fn parse_wildcard(input: &str) -> Result<Constraint, ConstraintError> {
 
     // Parse one numeric segment, attaching the original input to the error for context.
     let parse_segment = |s: &str, label: &str| -> Result<u64, ConstraintError> {
-        s.parse::<u64>().map_err(|_| {
-            ConstraintError::Invalid(input.to_string(), format!("invalid {label} segment"))
-        })
+        let invalid = |_: ParseIntError| {
+            ConstraintError::Invalid(
+                input.to_string(),
+                format!("invalid {label} segment"),
+            )
+        };
+
+        s.parse::<u64>().map_err(invalid)
     };
 
     // Match on the number of dot-separated parts to distinguish `1.*` from `1.2.*`.
@@ -251,13 +316,13 @@ fn parse_wildcard(input: &str) -> Result<Constraint, ConstraintError> {
 /// pre-release of 2.1 rather than admitting `2.1.0-beta1` for sorting below `2.1.0`.
 #[rustfmt::skip]
 fn parse_hyphen_range(left: &str, right: &str) -> Result<Constraint, ConstraintError> {
-    let map_err = |e: VersionError| ConstraintError::Invalid(
+    let invalid = |e: VersionError| ConstraintError::Invalid(
         format!("{left} - {right}"),
         e.to_string(),
     );
 
-    let lower = parse_version(left).map_err(map_err)?;
-    let upper = parse_version(right).map_err(map_err)?;
+    let lower = parse_version(left).map_err(invalid)?;
+    let upper = parse_version(right).map_err(invalid)?;
 
     // Use the parsed precision rather than counting raw dots in the string.
     // Dot-notation stability suffixes (e.g. "2.0-beta.1") inflate the raw dot count.
@@ -353,7 +418,7 @@ fn split_and_terms(input: &str) -> Vec<String> {
 
 /// Return `true` if `term` is a bare comparison operator token (`>=`, `<=`, etc.).
 fn is_comparison_operator(term: &str) -> bool {
-    matches!(term, ">=" | "<=" | "!=" | ">" | "<")
+    matches!(term, ">=" | "<=" | "!=" | "<>" | "==" | "=" | ">" | "<")
 }
 
 /// Return `true` if `character` belongs to a constraint operator: a comparison

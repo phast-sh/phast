@@ -133,6 +133,9 @@ the stability floor for that one package, overriding `minimum-stability` without
 loosening it for anything else; see
 [Per-package stability](resolution.md#per-package-stability).
 
+A value may also be an inline alias, `"dev-main as 3.9.0"`, which installs the branch but
+counts it as `3.9.0` while resolving; see [Inline aliases](resolution.md#inline-aliases).
+
 ## `[autoload]` and `[autoload-dev]`
 
 Autoloading rules for your own code, compiled into `vendor/autoload.php` together with

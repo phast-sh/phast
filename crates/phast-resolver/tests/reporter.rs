@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use phast_core::package::PackageName;
 use phast_resolver::provider::memory::MemoryProvider;
-use phast_resolver::reporter::{Conflict, ConstraintSource, NoSolutionReport, VersionConflict};
+use phast_resolver::pubgrub::reporter::{Conflict, VersionConflict};
+use phast_resolver::pubgrub::reporter::{ConstraintSource, NoSolutionReport};
 use phast_resolver::{Requirement, ResolveError, ResolveOptions, resolve};
 use phast_version::parser::parse_constraint;
 use phast_version::{NumericVersion, RequireSpec, Stability, Version};

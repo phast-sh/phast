@@ -3,6 +3,7 @@ use phast_registry::http::client::HttpClient;
 use phast_registry::provider::{InlineProvider, Lockable};
 use phast_registry::vcs::host_for;
 use phast_resolver::provider::Provider;
+use phast_version::parser;
 
 use serde_json::{Value as JsonValue, json};
 
@@ -146,11 +147,28 @@ async fn metadata_repeats_the_requires_the_spec_declared() {
 }
 
 #[tokio::test]
+async fn a_conflict_is_reported_with_its_constraint() {
+    let mut spec = spec();
+    spec["conflict"] = json!({ "phpunit/phpunit": ">12.5.33" });
+    let provider = provider(&spec);
+    let version = parser::parse_version(VERSION).unwrap();
+
+    // An inline package states what it conflicts with exactly as a registry one would.
+    let metadata = provider.metadata(&name(), &version).await.unwrap();
+    // The range stays as written, so the solve knows which phpunit versions to keep out.
+    let excluded = parser::parse_constraint(">12.5.33").unwrap();
+    assert_eq!(
+        metadata.conflict,
+        vec![(PackageName::new("phpunit/phpunit"), excluded)],
+    );
+}
+
+#[tokio::test]
 async fn a_self_version_requirement_resolves_to_the_declared_version() {
     let mut spec = spec();
     spec["require"] = json!({ "acme/widget": "self.version" });
     let provider = provider(&spec);
-    let version = phast_version::parser::parse_version(VERSION).unwrap();
+    let version = parser::parse_version(VERSION).unwrap();
 
     let metadata = provider.metadata(&name(), &version).await.unwrap();
     assert_eq!(
@@ -176,14 +194,14 @@ async fn versions_are_empty_for_a_name_the_provider_does_not_serve() {
 #[tokio::test]
 async fn locking_another_name_is_an_error() {
     let provider = provider(&spec());
-    let other = PackageName::new("someone/else");
-    let version = phast_version::parser::parse_version(VERSION).unwrap();
+    let package = PackageName::new("someone/else");
+    let version = parser::parse_version(VERSION).unwrap();
 
     // Locking happens after resolution has already picked this provider, so a
     // name it does not serve is a routing bug rather than a miss to fall through.
-    let error = match provider.lock(&other, &version).await {
+    let error = match provider.lock(&package, &version).await {
         Ok(_) => panic!("locking an unserved package must fail"),
-        Err(error) => error.to_string(),
+        Err(e) => e.to_string(),
     };
     assert!(error.contains(NAME), "got: {error}");
     assert!(error.contains("someone/else"), "got: {error}");
