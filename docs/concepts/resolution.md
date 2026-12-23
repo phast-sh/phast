@@ -24,7 +24,8 @@ Phast supports Composer's full constraint language:
 | `>=1.0 <2.0`      | Range (space or comma is AND)              | as written                             |
 | `1.0 - 2.0`       | Hyphen range                               | `>=1.0 <2.1`                           |
 | `1.0 \|\| 2.0`    | OR                                         | union                                  |
-| `!=1.5`           | Exclusion                                  | everything but 1.5                     |
+| `=1.5` / `==1.5`  | Exactly this version, like plain `1.5`     | 1.5 only                               |
+| `!=1.5` / `<>1.5` | Exclusion                                  | everything but 1.5                     |
 | `*`               | Anything                                   | full range                             |
 | `dev-main`        | A branch, matched exactly                  | that branch only                       |
 | `^2.0@dev`        | Range + a stability floor for this package | `>=2.0.0 <3.0.0`, dev releases allowed |
@@ -162,6 +163,15 @@ Phast could not find compatible versions for your requirements
  ╰─▶ symfony/polyfill-mbstring has incompatible constraints:
        · your project requires symfony/polyfill-mbstring[>=99.0, <100.0]
        · symfony/http-foundation[>=7.0, <8.0] requires symfony/polyfill-mbstring[>=1.1, <2.0]
+```
+
+A package's `conflict` rule is named directly when it is the reason:
+
+```
+Phast could not find compatible versions for your requirements
+ ╰─▶ enshrined/svg-sanitize has incompatible constraints:
+       · your project requires enshrined/svg-sanitize[<=0.22]
+       · roave/security-advisories dev-latest conflicts with enshrined/svg-sanitize <=0.22
 ```
 
 Other failure shapes are reported just as directly: a package that does not exist on
