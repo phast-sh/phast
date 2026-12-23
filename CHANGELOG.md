@@ -2,7 +2,7 @@
 
 ## [0.1.3](https://github.com/phast-sh/phast/releases/tag/v0.1.3)
 
-Released on 2026-12-22.
+Released on 2026-12-23.
 
 ### Features
 
