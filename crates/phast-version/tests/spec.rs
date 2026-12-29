@@ -64,24 +64,6 @@ fn rejects_a_value_that_names_no_version() {
 }
 
 // ---------------------------------------------------------------------------
-// VersionSpec: resolving against the declaring package
-// ---------------------------------------------------------------------------
-
-#[test]
-fn self_version_and_wildcard_resolve_to_declaring() {
-    let declaring = version("12.62");
-    assert_eq!(VersionSpec::SelfVersion.resolve(&declaring), declaring);
-    assert_eq!(VersionSpec::Any.resolve(&declaring), declaring);
-}
-
-#[test]
-fn exact_resolves_to_itself_ignoring_declaring() {
-    let declaring = version("12.62");
-    let exact = version("1.0.0");
-    assert_eq!(VersionSpec::Exact(exact.clone()).resolve(&declaring), exact);
-}
-
-// ---------------------------------------------------------------------------
 // RequireSpec: reading a require or conflict value
 // ---------------------------------------------------------------------------
 

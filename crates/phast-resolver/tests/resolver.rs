@@ -557,9 +557,9 @@ async fn a_root_replace_at_self_version_resolves_to_the_root_version() {
 }
 
 #[tokio::test]
-async fn a_root_provide_at_any_resolves_to_the_root_version() {
-    // `*` and `self.version` both mean the root's own version, so a bare `*`
-    // in [provide] still has to satisfy a numeric requirement on the interface.
+async fn a_root_provide_at_any_satisfies_a_range_around_the_root_version() {
+    // The root is at 3.2.0 and provides `virtual/iface` at `*`. A requirement
+    // on `^3.0` holds. `*` provides every version, the root's own included.
     let mut provider = MemoryProvider::new();
     provider.add_package(
         "vendor/consumer",
@@ -807,6 +807,50 @@ async fn a_dependency_no_release_satisfies_is_a_conflict() {
     let result = run(provider, vec![requirement("vendor/a", "^1.0")]).await;
 
     assert!(matches!(result, Err(ResolveError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_provider_at_any_fails_the_same_way_as_one_at_an_exact_version() {
+    // vendor/bundle provides virtual/iface but requires a vendor/dep release that
+    // doesn't exist. A provider at `*` widens the ranges the solver works with, and
+    // none of that may reach the message: it reads the same as for an exact provider.
+    let provider = |spec: VersionSpec| {
+        let mut provider = MemoryProvider::new();
+        provider.add_package(
+            "vendor/consumer",
+            stable(1, 0, 0),
+            vec![dependency("virtual/iface", "^1.0")],
+        );
+        provider.add_package("vendor/dep", stable(1, 0, 0), vec![]);
+        provider.add_package(
+            "vendor/bundle",
+            stable(2, 0, 0),
+            vec![dependency("vendor/dep", "^3.0")],
+        );
+        provider.add_provide("vendor/bundle", &stable(2, 0, 0), "virtual/iface", spec);
+        provider
+    };
+    let requirements = || {
+        vec![
+            requirement("vendor/consumer", "^1.0"),
+            requirement("vendor/bundle", "^2.0"),
+        ]
+    };
+
+    let any = run(provider(VersionSpec::Any), requirements()).await;
+    let exact = run(
+        provider(VersionSpec::Exact(stable(1, 0, 0))),
+        requirements(),
+    )
+    .await;
+
+    let Err(ResolveError::Conflict(any)) = any else {
+        panic!("expected a conflict, got {any:?}");
+    };
+    let Err(ResolveError::Conflict(exact)) = exact else {
+        panic!("expected a conflict, got {exact:?}");
+    };
+    assert_eq!(any, exact);
 }
 
 #[tokio::test]
