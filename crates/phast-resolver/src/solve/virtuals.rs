@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, NumericVersion, Version};
+use phast_version::{Constraint, NumericVersion, Version, VersionSpec};
 
 /// Virtual names, and who provides each of them.
 ///
@@ -37,18 +37,30 @@ impl Virtuals {
         self.names.contains(name)
     }
 
-    /// Add the root as providing `name` at `version`.
+    /// Add the root as providing `name` at `spec`, where `root` is the root's own version.
     ///
     /// No registry is asked about a name the root provides, so it's virtual from the start.
-    pub(super) fn add_root_provider(&mut self, name: &PackageName, version: &Version) {
-        self.add(name, Provider::Root, version);
+    #[rustfmt::skip]
+    pub(super) fn add_root_provider(
+        &mut self,
+        name: &PackageName,
+        spec: &VersionSpec,
+        root: &Version,
+    ) {
+        self.add(name, Provider::Root, provided(spec, root));
         self.mark(name);
     }
 
-    /// Add `provider` as providing `name` at `version`.
+    /// Add `provider` at `version` as providing `name` at `spec`.
     #[rustfmt::skip]
-    pub(super) fn add_provider(&mut self, name: &PackageName, provider: &PackageName, version: &Version) {
-        self.add(name, Provider::Package(provider.clone()), version);
+    pub(super) fn add_provider(
+        &mut self,
+        name: &PackageName,
+        spec: &VersionSpec,
+        provider: &PackageName,
+        version: &Version,
+    ) {
+        self.add(name, Provider::Package(provider.clone()), provided(spec, version));
     }
 
     /// Whether the root provides or replaces `name`.
@@ -98,11 +110,23 @@ impl Virtuals {
     }
 
     /// Add `provider` as providing `name` at `version`.
-    fn add(&mut self, name: &PackageName, provider: Provider, version: &Version) {
+    fn add(&mut self, name: &PackageName, provider: Provider, version: Version) {
         self.providers
             .entry(name.clone())
             .or_default()
-            .push((provider, version.clone()));
+            .push((provider, version));
+    }
+}
+
+/// The version `spec` provides a name at, for a provider at `declared`.
+///
+/// `self.version` is the provider's own version. `*` is too, for now, so a `*` provider
+/// only fits the ranges that contain its own version.
+#[rustfmt::skip]
+fn provided(spec: &VersionSpec, declared: &Version) -> Version {
+    match spec {
+        VersionSpec::SelfVersion | VersionSpec::Any => declared.clone(),
+        VersionSpec::Exact(version)                 => version.clone(),
     }
 }
 

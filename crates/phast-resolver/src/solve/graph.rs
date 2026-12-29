@@ -12,7 +12,7 @@ use crate::pubgrub::ranges::constraint_to_range;
 use std::collections::HashMap;
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, Version};
+use phast_version::{Constraint, Version, VersionSpec};
 use pubgrub::{DependencyConstraints, Ranges};
 
 /// What a package version requires, as PubGrub reads it.
@@ -35,9 +35,13 @@ pub(super) struct Graph {
 impl Graph {
     /// Start a graph that knows only the root: what it requires, what it provides and
     /// replaces, and what it conflicts with.
+    ///
+    /// `root_version` is the root's own version. The root's `provide` and `replace` specs
+    /// are read against it.
     pub(super) fn new(
+        root_version: &Version,
         root_requires: Vec<(PackageName, Constraint)>,
-        root_provides: &[(PackageName, Version)],
+        root_provides: &[(PackageName, VersionSpec)],
         root_conflicts: &[(PackageName, Constraint)],
     ) -> Self {
         let mut graph = Self {
@@ -48,8 +52,8 @@ impl Graph {
             conflicts: Conflicts::default(),
         };
 
-        for (name, version) in root_provides {
-            graph.virtuals.add_root_provider(name, version);
+        for (name, spec) in root_provides {
+            graph.virtuals.add_root_provider(name, spec, root_version);
         }
 
         for (excluded, constraint) in root_conflicts {
@@ -125,12 +129,12 @@ impl Graph {
                 edges(required(&self.virtuals.requirements(name, version)))
             },
             PubGrubPackage::Package(name) => {
-                let declarer  = Declarer::Package(name.clone(), version.clone());
-                let metadata  = self.metadata.get(&(name.clone(), version.clone()))?;
-                let declared  = self.conflicts.declared(&declarer);
-                let excluding = self.conflicts.excluding(name, version);
+                let declarer = Declarer::Package(name.clone(), version.clone());
+                let metadata = self.metadata.get(&(name.clone(), version.clone()))?;
+                let declared = self.conflicts.declared(&declarer);
+                let excluded = self.conflicts.excluding(name, version);
 
-                edges(required(&metadata.require).chain(declared).chain(excluding))
+                edges(required(&metadata.require).chain(declared).chain(excluded))
             },
             PubGrubPackage::Conflict(_) => Edges::default(),
         };
@@ -151,17 +155,18 @@ impl Graph {
 
     /// Add a package version's metadata, and record what it provides, replaces and
     /// conflicts with.
+    #[rustfmt::skip]
     pub(super) fn add_metadata(&mut self, mut metadata: PackageMetadata) {
         // A package already has its own name, so it adds nothing listing itself under
         // `replace` or `provide`. It would count as replaced by itself and be dropped
         // from the result. Under `conflict`, it could never be installed at all.
         let own = metadata.name.clone();
-        metadata.replace.retain(|(replaced, _)| *replaced != own);
-        metadata.provide.retain(|(provided, _)| *provided != own);
+        metadata.replace.retain(|(replaced, _)|  *replaced != own);
+        metadata.provide.retain(|(provided, _)|  *provided != own);
         metadata.conflict.retain(|(excluded, _)| *excluded != own);
 
-        for (name, version) in metadata.replace.iter().chain(&metadata.provide) {
-            self.virtuals.add_provider(name, &metadata.name, version);
+        for (name, spec) in metadata.replace.iter().chain(&metadata.provide) {
+            self.virtuals.add_provider(name, spec, &metadata.name, &metadata.version);
         }
 
         let declarer = Declarer::Package(metadata.name.clone(), metadata.version.clone());

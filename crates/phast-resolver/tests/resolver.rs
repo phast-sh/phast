@@ -185,7 +185,8 @@ async fn a_provide_declaration_satisfies_a_virtual_requirement() {
     // vendor/consumer requires virtual/iface ^1.0 (not on any registry).
     // vendor/provider declares provide: [("virtual/iface", 1.0.0)].
     // Root requires both directly so vendor/provider is fetched and its
-    // provide entry is indexed before the solver asks for virtual/iface versions.
+    // provide entry is indexed before the solver asks for virtual/iface
+    // versions.
     let mut provider = MemoryProvider::new();
     provider.add_package(
         "vendor/consumer",
@@ -197,7 +198,7 @@ async fn a_provide_declaration_satisfies_a_virtual_requirement() {
         "vendor/provider",
         &stable(1, 0, 0),
         "virtual/iface",
-        stable(1, 0, 0),
+        VersionSpec::Exact(stable(1, 0, 0)),
     );
 
     let solution = run(
@@ -233,7 +234,7 @@ async fn a_replace_declaration_satisfies_a_requirement_for_the_replaced_package(
         "vendor/new-impl",
         &stable(1, 0, 0),
         "vendor/old-api",
-        stable(1, 0, 0),
+        VersionSpec::Exact(stable(1, 0, 0)),
     );
 
     let solution = run(
@@ -254,10 +255,10 @@ async fn a_replace_declaration_satisfies_a_requirement_for_the_replaced_package(
 
 #[tokio::test]
 async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
-    // The Laravel case: laravel/framework replaces illuminate/auth, which is ALSO a
-    // real, resolvable package on the registry (a consumer requires it). Composer
-    // satisfies that requirement via the framework and never installs the standalone
-    // package; Phast must do the same and not over-resolve it.
+    // The Laravel case: laravel/framework replaces illuminate/auth, which is ALSO a real,
+    // resolvable package on the registry (a consumer requires it). Composer satisfies that
+    // requirement via the framework and never installs the standalone package; Phast must
+    // do the same and not over-resolve it.
     let mut provider = MemoryProvider::new();
     provider.add_package("illuminate/auth", stable(11, 0, 0), vec![]);
     provider.add_package(
@@ -270,7 +271,7 @@ async fn a_replaced_package_is_dropped_even_when_the_registry_serves_it() {
         "laravel/framework",
         &stable(11, 0, 0),
         "illuminate/auth",
-        stable(11, 0, 0),
+        VersionSpec::Exact(stable(11, 0, 0)),
     );
 
     let solution = run(
@@ -297,7 +298,7 @@ async fn a_package_that_replaces_itself_still_resolves() {
         "barryvdh/laravel-debugbar",
         &stable(4, 4, 5),
         "barryvdh/laravel-debugbar",
-        stable(4, 4, 5),
+        VersionSpec::Exact(stable(4, 4, 5)),
     );
 
     let solution = run(
@@ -322,7 +323,7 @@ async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
         "guzzlehttp/guzzle",
         &stable(7, 16, 1),
         "psr/http-client-implementation",
-        stable(1, 0, 0),
+        VersionSpec::Exact(stable(1, 0, 0)),
     );
     provider.add_package(
         "openai-php/client",
@@ -342,7 +343,7 @@ async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
         "php-http/discovery",
         &stable(1, 20, 0),
         "psr/http-client-implementation",
-        stable(1, 20, 0),
+        VersionSpec::Any,
     );
 
     let solution = run(
@@ -366,8 +367,8 @@ async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
 
 #[tokio::test]
 async fn a_root_provide_satisfies_a_required_virtual_interface() {
-    // A dependency requires virtual/iface ^1.0, which exists on no registry. The
-    // root project declares it provides virtual/iface at 1.0.0, so the requirement
+    // A dependency requires virtual/iface ^1.0, which doesn't exist on any registry.
+    // The root project declares it provides virtual/iface at 1.0.0, so the requirement
     // is satisfied by the root and the interface is never installed.
     let mut provider = MemoryProvider::new();
     provider.add_package(
@@ -467,13 +468,72 @@ async fn a_root_replace_at_self_version_resolves_to_the_root_version() {
 
 #[tokio::test]
 async fn a_root_provide_at_any_resolves_to_the_root_version() {
-    // `*` and `self.version` both mean the root's own version, so a bare `*` in
-    // [provide] still has to satisfy a numeric requirement on the interface.
+    // `*` and `self.version` both mean the root's own version, so a bare `*`
+    // in [provide] still has to satisfy a numeric requirement on the interface.
     let mut provider = MemoryProvider::new();
     provider.add_package(
         "vendor/consumer",
         stable(1, 0, 0),
         vec![dependency("virtual/iface", "^3.0")],
+    );
+
+    let result = resolution(
+        provider,
+        vec![requirement("vendor/consumer", "^1.0")],
+        ResolveOptions {
+            root_version: Some(stable(3, 2, 0)),
+            provide: HashMap::from([(package("virtual/iface"), VersionSpec::Any)]),
+            ..ResolveOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(!result.packages.contains_key(&package("virtual/iface")));
+}
+
+#[tokio::test]
+async fn a_root_replace_at_any_satisfies_a_requirement_without_a_root_version() {
+    // The Symfony skeleton: no root version, `symfony/polyfill-ctype` replaced at `*`, and
+    // `symfony/yaml` requiring it at `^1.8`. `*` replaces every version, so the requirement
+    // holds whatever the root's own version is.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("symfony/polyfill-ctype", stable(1, 31, 0), vec![]);
+    provider.add_package(
+        "symfony/yaml",
+        stable(8, 2, 2),
+        vec![dependency("symfony/polyfill-ctype", "^1.8")],
+    );
+
+    let result = resolution(
+        provider,
+        vec![requirement("symfony/yaml", "8.2.*")],
+        ResolveOptions {
+            replace: HashMap::from([(package("symfony/polyfill-ctype"), VersionSpec::Any)]),
+            ..ResolveOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.packages[&package("symfony/yaml")], stable(8, 2, 2));
+    assert!(
+        !result
+            .packages
+            .contains_key(&package("symfony/polyfill-ctype")),
+        "a package the root replaces is still installed",
+    );
+}
+
+#[tokio::test]
+async fn a_root_provide_at_any_satisfies_a_range_away_from_the_root_version() {
+    // The root is at 3.2.0 and provides `virtual/iface` at `*`. A requirement
+    // on `^1.0` holds, because `*` provides every version, not only the root's own.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/consumer",
+        stable(1, 0, 0),
+        vec![dependency("virtual/iface", "^1.0")],
     );
 
     let result = resolution(
@@ -561,8 +621,8 @@ async fn a_conflict_on_one_package_leaves_the_others_alone() {
 
 #[tokio::test]
 async fn a_conflict_at_self_version_resolves_to_the_root_version() {
-    // A monorepo root forbidding its own version of a package: `self.version` is
-    // read against the root's 3.0.0, so only that release is excluded.
+    // A monorepo root forbidding its own version of a package: `self.version`
+    // is read against the root's 3.0.0, so only that release is excluded.
     let mut provider = MemoryProvider::new();
     provider.add_package("vendor/a", stable(2, 0, 0), vec![]);
     provider.add_package("vendor/a", stable(3, 0, 0), vec![]);
@@ -613,8 +673,8 @@ async fn a_dependency_conflict_keeps_the_versions_it_excludes() {
 
 #[tokio::test]
 async fn a_conflict_read_after_the_package_it_excludes_still_holds() {
-    // Mailer 8.2 needs console 8.2. Console sorts first, so the solver settles on
-    // console 7.4 before it reads mailer and learns about the conflict.
+    // Mailer 8.2 needs console 8.2. Console sorts first, so the solver settles
+    // on console 7.4 before it reads mailer and learns about the conflict.
     let mut provider = MemoryProvider::new();
     provider.add_package("symfony/console", stable(7, 4, 0), vec![]);
     provider.add_package("symfony/mailer", stable(8, 1, 0), vec![]);
@@ -859,8 +919,8 @@ async fn a_preference_is_taken_when_it_is_still_in_range() {
 
 #[tokio::test]
 async fn a_preference_outside_the_range_falls_back_to_the_newest() {
-    // Preferred version 0.9.0 is outside ^1.0, so the resolver should
-    // fall back to the highest satisfying version (1.2.0).
+    // Preferred version 0.9.0 is outside ^1.0, so the resolver
+    // should fall back to the highest satisfying version (1.2.0).
     let mut provider = MemoryProvider::new();
     provider.add_package("vendor/a", stable(1, 0, 0), vec![]);
     provider.add_package("vendor/a", stable(1, 1, 0), vec![]);
@@ -973,9 +1033,9 @@ async fn a_package_only_a_dev_requirement_reaches_is_tagged_dev() {
     .await
     .unwrap();
 
-    // The split is by difference: a second, prod-only solve is subtracted from the
-    // full one, so `vendor/shared` counts as production despite the dev tool also
-    // needing it, and the tool's own exclusive dependency comes along as dev.
+    // The split is by difference: a second, prod-only solve is subtracted from
+    // the full one, so `vendor/shared` counts as production despite the dev tool
+    // also needing it, and the tool's own exclusive dependency comes along as dev.
     let installed = names(result.packages.keys());
     let expected = [
         "vendor/prod",
@@ -999,8 +1059,8 @@ async fn a_solve_with_no_dev_requirement_tags_nothing_dev() {
     let mut provider = MemoryProvider::new();
     provider.add_package("vendor/a", stable(1, 0, 0), vec![]);
 
-    // The second pass only runs when there is a dev requirement to subtract, so
-    // a production install reports an empty set rather than an unknown one.
+    // The second pass only runs when there is a dev requirement to subtract,
+    // so a production install reports an empty set rather than an unknown one.
     let result = resolution(
         provider,
         vec![requirement("vendor/a", "^1.0")],
@@ -1104,8 +1164,8 @@ async fn an_inline_alias_installs_the_branch_not_the_release() {
 #[tokio::test]
 #[rustfmt::skip]
 async fn an_inline_alias_resolves_with_its_branch_locked() {
-    // A selective update pins every other package at its locked version, and the lock
-    // holds the branch, not the alias.
+    // A selective update pins every other package at its locked version,
+    // and the lock holds the branch, not the alias.
     let mut provider = MemoryProvider::new();
     provider.add_package(
         "vendor/module",
