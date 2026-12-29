@@ -1,9 +1,13 @@
 //! Virtual packages: names no registry serves, answered from what other packages provide.
 
+use crate::pubgrub::ranges::constraint_to_range;
+
 use std::collections::{HashMap, HashSet};
 
 use phast_core::package::PackageName;
 use phast_version::{Constraint, NumericVersion, Version, VersionSpec};
+
+use pubgrub::Ranges;
 
 /// Virtual names, and who provides each of them.
 ///
@@ -14,8 +18,8 @@ use phast_version::{Constraint, NumericVersion, Version, VersionSpec};
 pub(super) struct Virtuals {
     /// Package names not served by any registry, and names the root provides.
     names: HashSet<PackageName>,
-    /// Who provides or replaces each name, the root included, at the version it provides.
-    providers: HashMap<PackageName, Vec<(Provider, Version)>>,
+    /// Who provides or replaces each name, the root included.
+    providers: HashMap<PackageName, Vec<Offer>>,
 }
 
 /// A package that provides or replaces a name, or the root.
@@ -26,6 +30,29 @@ enum Provider {
     Root,
 }
 
+/// One provider of a name: who it is, what it declared, and its own version.
+#[rustfmt::skip]
+struct Offer {
+    provider: Provider,
+    spec:     VersionSpec,
+    declared: Version,
+}
+
+impl Offer {
+    /// The version the name is provided at.
+    ///
+    /// `self.version` is the provider's own version. A `*` provider is offered at its
+    /// own version too, and [`Virtuals::range`] lets it fit every requirement.
+    #[rustfmt::skip]
+    fn version(&self) -> Version {
+        match &self.spec {
+            VersionSpec::SelfVersion | VersionSpec::Any => self.declared.clone(),
+            VersionSpec::Exact(version)                 => version.clone(),
+        }
+    }
+}
+
+#[rustfmt::skip]
 impl Virtuals {
     /// Mark `name` as a virtual package.
     pub(super) fn mark(&mut self, name: &PackageName) {
@@ -40,27 +67,25 @@ impl Virtuals {
     /// Add the root as providing `name` at `spec`, where `root` is the root's own version.
     ///
     /// No registry is asked about a name the root provides, so it's virtual from the start.
-    #[rustfmt::skip]
     pub(super) fn add_root_provider(
         &mut self,
         name: &PackageName,
         spec: &VersionSpec,
         root: &Version,
     ) {
-        self.add(name, Provider::Root, provided(spec, root));
+        self.add(name, spec, root, Provider::Root);
         self.mark(name);
     }
 
     /// Add `provider` at `version` as providing `name` at `spec`.
-    #[rustfmt::skip]
     pub(super) fn add_provider(
         &mut self,
-        name: &PackageName,
-        spec: &VersionSpec,
+        name:     &PackageName,
+        spec:     &VersionSpec,
+        version:  &Version,
         provider: &PackageName,
-        version: &Version,
     ) {
-        self.add(name, Provider::Package(provider.clone()), provided(spec, version));
+        self.add(name, spec, version, Provider::Package(provider.clone()));
     }
 
     /// Whether the root provides or replaces `name`.
@@ -68,15 +93,14 @@ impl Virtuals {
         self.providers.get(name).is_some_and(|providers| {
             providers
                 .iter()
-                .any(|(provider, _)| matches!(provider, Provider::Root))
+                .any(|offer| matches!(offer.provider, Provider::Root))
         })
     }
 
     /// One synthetic version per package that provides `name`, newest first.
-    #[rustfmt::skip]
     pub(super) fn versions(&self, name: &PackageName) -> Vec<Version> {
         let mut versions: Vec<Version> = self
-            .synthetic(name)
+            .offers(name)
             .map(|(version, _)| version)
             .collect();
 
@@ -86,12 +110,11 @@ impl Virtuals {
 
     /// What the virtual package `name` at a synthetic `version` requires: its provider,
     /// or nothing for the root.
-    #[rustfmt::skip]
     pub(super) fn requirements(&self, name: &PackageName, version: &Version) -> Vec<(PackageName, Constraint)> {
         let provider = self
-            .synthetic(name)
+            .offers(name)
             .find(|(synthetic, _)| synthetic == version)
-            .map(|(_, provider)| provider);
+            .map(|(_, offer)| &offer.provider);
 
         match provider {
             Some(Provider::Package(provider)) => vec![(provider.clone(), Constraint::Any)],
@@ -99,34 +122,46 @@ impl Virtuals {
         }
     }
 
-    /// Each provider of `name`, with the synthetic version it is offered under.
-    fn synthetic(&self, name: &PackageName) -> impl Iterator<Item = (Version, &Provider)> {
+    /// The versions of `name` that `constraint` accepts: its own range, plus the version
+    /// of every provider at `*`.
+    pub(super) fn range(&self, name: &PackageName, constraint: &Constraint) -> Ranges<Version> {
+        self.offers(name)
+            .filter(|(_, offer)| offer.spec == VersionSpec::Any)
+            .fold(constraint_to_range(constraint), |range, (version, _)| {
+                range.union(&Ranges::singleton(version))
+            })
+    }
+
+    /// Each offer of `name`, with the synthetic version it is offered under.
+    fn offers(&self, name: &PackageName) -> impl Iterator<Item = (Version, &Offer)> {
         self.providers
             .get(name)
             .into_iter()
             .flatten()
             .enumerate()
-            .map(|(index, (provider, version))| (synthetic_version(version, index), provider))
+            .map(|(index, offer)| {
+                (synthetic_version(&offer.version(), index), offer)
+            })
     }
 
-    /// Add `provider` as providing `name` at `version`.
-    fn add(&mut self, name: &PackageName, provider: Provider, version: Version) {
+    /// Add `provider`, at its own version `declared`, as providing `name` at `spec`.
+    fn add(
+        &mut self,
+        name:     &PackageName,
+        spec:     &VersionSpec,
+        declared: &Version,
+        provider: Provider,
+    ) {
+        let offer = Offer {
+            provider,
+            spec:     spec.clone(),
+            declared: declared.clone(),
+        };
+
         self.providers
             .entry(name.clone())
             .or_default()
-            .push((provider, version));
-    }
-}
-
-/// The version `spec` provides a name at, for a provider at `declared`.
-///
-/// `self.version` is the provider's own version. `*` is too, for now, so a `*` provider
-/// only fits the ranges that contain its own version.
-#[rustfmt::skip]
-fn provided(spec: &VersionSpec, declared: &Version) -> Version {
-    match spec {
-        VersionSpec::SelfVersion | VersionSpec::Any => declared.clone(),
-        VersionSpec::Exact(version)                 => version.clone(),
+            .push(offer);
     }
 }
 

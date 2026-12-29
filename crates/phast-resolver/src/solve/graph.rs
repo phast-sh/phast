@@ -7,7 +7,6 @@ use super::conflicts::{Conflicts, Declarer};
 use super::virtuals::Virtuals;
 use crate::provider::PackageMetadata;
 use crate::pubgrub::PubGrubPackage;
-use crate::pubgrub::ranges::constraint_to_range;
 
 use std::collections::HashMap;
 
@@ -123,10 +122,14 @@ impl Graph {
             PubGrubPackage::Root => {
                 let declared = self.conflicts.declared(&Declarer::Root);
 
-                edges(required(&self.root_requires).chain(declared))
+                edges(required(&self.virtuals, &self.root_requires)
+                    .chain(declared),
+                )
             },
             PubGrubPackage::Package(name) if self.is_virtual(name) => {
-                edges(required(&self.virtuals.requirements(name, version)))
+                let requirements = self.virtuals.requirements(name, version);
+
+                edges(required(&self.virtuals, &requirements))
             },
             PubGrubPackage::Package(name) => {
                 let declarer = Declarer::Package(name.clone(), version.clone());
@@ -134,7 +137,10 @@ impl Graph {
                 let declared = self.conflicts.declared(&declarer);
                 let excluded = self.conflicts.excluding(name, version);
 
-                edges(required(&metadata.require).chain(declared).chain(excluded))
+                edges(required(&self.virtuals, &metadata.require)
+                    .chain(declared)
+                    .chain(excluded),
+                )
             },
             PubGrubPackage::Conflict(_) => Edges::default(),
         };
@@ -166,7 +172,7 @@ impl Graph {
         metadata.conflict.retain(|(excluded, _)| *excluded != own);
 
         for (name, spec) in metadata.replace.iter().chain(&metadata.provide) {
-            self.virtuals.add_provider(name, spec, &metadata.name, &metadata.version);
+            self.virtuals.add_provider(name, spec, &metadata.version, &metadata.name);
         }
 
         let declarer = Declarer::Package(metadata.name.clone(), metadata.version.clone());
@@ -179,17 +185,19 @@ impl Graph {
     }
 }
 
-/// `requirements` as edges to the packages they name.
+/// `requirements` as edges to the packages they name, with each range as `virtuals`
+/// widens it.
 ///
 /// Each one points at the package by its name, even a virtual one. The graph finds out
 /// a name is virtual when PubGrub first asks for its versions.
 #[rustfmt::skip]
-fn required(
-    requirements: &[(PackageName, Constraint)],
-) -> impl Iterator<Item = (PubGrubPackage, Ranges<Version>)> {
+fn required<'a>(
+    virtuals: &'a Virtuals,
+    requirements: &'a [(PackageName, Constraint)],
+) -> impl Iterator<Item = (PubGrubPackage, Ranges<Version>)> + 'a {
     requirements
         .iter()
-        .map(|(name, constraint)| (PubGrubPackage::Package(name.clone()), constraint_to_range(constraint)))
+        .map(|(name, constraint)| (PubGrubPackage::Package(name.clone()), virtuals.range(name, constraint)))
 }
 
 /// `edges` in package order, with two edges to one package merged into one.
