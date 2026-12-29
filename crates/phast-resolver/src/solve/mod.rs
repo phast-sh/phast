@@ -64,8 +64,8 @@ pub struct Solve {
 struct Answers {
     /// The versions given for each name.
     versions: HashMap<PackageName, Vec<Version>>,
-    /// What each package version was said to require.
-    dependencies: HashMap<(PackageName, Version), Edges>,
+    /// What the root and each package version were said to require.
+    dependencies: HashMap<(PubGrubPackage, Version), Edges>,
 }
 
 impl Solve {
@@ -144,11 +144,11 @@ impl Solve {
             graph.versions(name).as_ref() != Some(given)
         });
 
-        // A version gains an edge for each conflict rule against it
-        // that arrives after its dependencies were given.
-        let dependencies = answers.dependencies.iter().any(|((name, version), given)| {
-            let package = PubGrubPackage::Package(name.clone());
-            graph.dependencies(&package, version).as_ref() != Some(given)
+        // A version gains an edge for each conflict rule against it that arrives
+        // after its dependencies were given. A requirement, the root's included,
+        // widens for each provider at `*` that arrives late.
+        let dependencies = answers.dependencies.iter().any(|((package, version), given)| {
+            graph.dependencies(package, version).as_ref() != Some(given)
         });
 
         versions || dependencies
@@ -267,7 +267,7 @@ impl Solve {
 
         self.answers.borrow_mut()
             .dependencies
-            .insert((name.clone(), version.clone()), dependencies.clone());
+            .insert((package, version.clone()), dependencies.clone());
 
         Ok(dependencies)
     }
@@ -430,14 +430,33 @@ impl pubgrub::DependencyProvider for Solve {
                 return Ok(Dependencies::Unavailable("unknown root version".into()));
             },
             PubGrubPackage::Package(name) if self.platform.contains_key(name) => {
-                Edges::default()
+                let edges = Edges::default();
+                edges
             },
             PubGrubPackage::Package(name) => {
-                self.fetch_dependencies(name, version)?
+                let edges = self.fetch_dependencies(name, version)?;
+                edges
             },
-            PubGrubPackage::Root | PubGrubPackage::Conflict(_) => {
+            PubGrubPackage::Root => {
                 let graph = self.graph.borrow();
-                graph.dependencies(package, version).expect("the graph always knows the root and its rules")
+                let edges = graph
+                    .dependencies(package, version)
+                    .expect("the graph always knows the root");
+
+                // PubGrub reads the root first, before any provider is known. A provider
+                // at `*` read later widens the root's requirements, so the root's edges
+                // are recorded too, and a run that used the narrow ones solves again.
+                self.answers.borrow_mut()
+                    .dependencies
+                    .insert((package.clone(), version.clone()), edges.clone());
+                edges
+            },
+            PubGrubPackage::Conflict(_) => {
+                let graph = self.graph.borrow();
+                let edges = graph
+                    .dependencies(package, version)
+                    .expect("the graph always knows its rules");
+                edges
             },
         };
 

@@ -315,6 +315,34 @@ async fn a_package_that_replaces_itself_still_resolves() {
 }
 
 #[tokio::test]
+async fn a_provide_at_any_satisfies_a_root_requirement_read_before_it() {
+    // The root requires `virtual/iface` directly, and its only provider is a package
+    // at 2.0.0 that provides it at `*`. The solver reads the root before the provider,
+    // so the root's requirement on `^1.0` has to accept the provider once it's known.
+    let mut provider = MemoryProvider::new();
+    provider.add_package("vendor/bundle", stable(2, 0, 0), vec![]);
+    provider.add_provide(
+        "vendor/bundle",
+        &stable(2, 0, 0),
+        "virtual/iface",
+        VersionSpec::Any,
+    );
+
+    let solution = run(
+        provider,
+        vec![
+            requirement("vendor/bundle", "^2.0"),
+            requirement("virtual/iface", "^1.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(solution[&package("vendor/bundle")], stable(2, 0, 0));
+    assert!(!solution.contains_key(&package("virtual/iface")));
+}
+
+#[tokio::test]
 #[ignore = "fails while the version fetch in prioritize is commented out"]
 async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
     let mut provider = MemoryProvider::new();
