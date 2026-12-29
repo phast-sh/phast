@@ -535,22 +535,18 @@ impl Provider for RegistryProvider {
                 )
             })?;
 
-        let resolve = |v: &str| {
-            v.parse::<VersionSpec>()
-                .ok()
-                .map(|spec| spec.resolve(version))
-        };
+        let parse = |v: &str| v.parse::<VersionSpec>().ok();
 
         let replace: Vec<_> = pkg
             .replace
             .iter()
-            .filter_map(|(k, v)| resolve(v).map(|ver| (PackageName::new(k), ver)))
+            .filter_map(|(k, v)| parse(v).map(|spec| (PackageName::new(k), spec)))
             .collect();
 
         let provide: Vec<_> = pkg
             .provide
             .iter()
-            .filter_map(|(k, v)| resolve(v).map(|ver| (PackageName::new(k), ver)))
+            .filter_map(|(k, v)| parse(v).map(|spec| (PackageName::new(k), spec)))
             .collect();
 
         Ok(PackageMetadata {

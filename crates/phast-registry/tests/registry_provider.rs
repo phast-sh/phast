@@ -10,7 +10,7 @@ use phast_registry::provider::{Lockable, RegistryProvider};
 use phast_registry::router::RegistryOptions;
 use phast_resolver::provider::Provider;
 use phast_version::parser;
-use phast_version::{Constraint, Stability};
+use phast_version::{Constraint, Stability, VersionSpec};
 
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
@@ -592,7 +592,7 @@ async fn a_rejected_version_is_recorded_with_the_reason() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn replace_and_provide_specs_resolve_to_the_package_version() {
+async fn replace_and_provide_specs_are_kept_as_declared() {
     let server = MockServer::start().await;
     discovery(&server, METADATA_URL).await;
 
@@ -620,17 +620,24 @@ async fn replace_and_provide_specs_resolve_to_the_package_version() {
     let version = parser::parse_version("11.0.0").unwrap();
     let meta = provider.metadata(&name, &version).await.unwrap();
 
-    let replaced: std::collections::HashSet<_> = meta.replace.into_iter().collect();
+    let mut replaced = meta.replace;
+    replaced.sort_by(|(a, _), (b, _)| a.cmp(b));
     assert_eq!(
         replaced,
-        std::collections::HashSet::from([
-            (PackageName::new("illuminate/auth"), version.clone()),
-            (PackageName::new("spatie/once"), version.clone()),
-        ]),
+        vec![
+            (
+                PackageName::new("illuminate/auth"),
+                VersionSpec::SelfVersion,
+            ),
+            (PackageName::new("spatie/once"), VersionSpec::Any),
+        ],
     );
     assert_eq!(
         meta.provide,
-        vec![(PackageName::new("psr/container-implementation"), version)],
+        vec![(
+            PackageName::new("psr/container-implementation"),
+            VersionSpec::SelfVersion,
+        )],
     );
 }
 

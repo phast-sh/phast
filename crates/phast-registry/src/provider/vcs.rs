@@ -321,12 +321,12 @@ impl Provider for VcsProvider {
         let replace = manifest
             .replace
             .iter()
-            .map(|(n, s)| (n.clone(), s.resolve(version)))
+            .map(|(n, s)| (n.clone(), s.clone()))
             .collect();
         let provide = manifest
             .provide
             .iter()
-            .map(|(n, s)| (n.clone(), s.resolve(version)))
+            .map(|(n, s)| (n.clone(), s.clone()))
             .collect();
 
         Ok(PackageMetadata {

@@ -17,12 +17,12 @@ use crate::bridge::dispatcher::Dispatcher;
 use crate::hints;
 use crate::provider::Provider;
 use crate::resolution::Resolution;
-use crate::solve::{Aliases, Solve};
+use crate::solve::{Aliases, Solve, synthetic_root_version};
 
 use std::collections::{HashMap, HashSet};
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, NumericVersion, RequireSpec, Stability, Version, VersionSpec};
+use phast_version::{Constraint, RequireSpec, Version, VersionSpec};
 
 use thiserror::Error;
 
@@ -127,17 +127,14 @@ pub async fn resolve(
     } = options;
 
     // The root's [provide] and [replace] both make the named package virtual,
-    // satisfied by the root at the declared version: provide for a virtual
-    // interface, replace to shadow a real package. Specs resolve against the root's
-    // own version (self.version and * become it, the monorepo-root case), falling
-    // back to the synthetic root version when the manifest declares none.
-    // Mechanically identical for suppression, so they seed one list.
-    let version = root_version
+    // satisfied by the root: provide for a virtual interface, replace to shadow
+    // a real package. The solver reads their specs against the root's own version,
+    // or the synthetic root version when the manifest doesn't declare any.
+    let root_version = root_version
         .unwrap_or_else(synthetic_root_version);
-    let root_provides: Vec<(PackageName, Version)> = provide
+    let root_provides: Vec<(PackageName, VersionSpec)> = provide
         .into_iter()
         .chain(replace)
-        .map(|(name, spec)| (name, spec.resolve(&version)))
         .collect();
 
     // The root's inline aliases, taken before the requirements split into prod and dev.
@@ -153,15 +150,15 @@ pub async fn resolve(
     // version as replace/provide above, so `self.version` in the root binds to it.
     let prod_pairs: Vec<(PackageName, Constraint)> = prod_reqs
         .into_iter()
-        .map(|r| (r.name, r.spec.resolve(&version)))
+        .map(|r| (r.name, r.spec.resolve(&root_version)))
         .collect();
     let dev_pairs: Vec<(PackageName, Constraint)> = dev_reqs
         .into_iter()
-        .map(|r| (r.name, r.spec.resolve(&version)))
+        .map(|r| (r.name, r.spec.resolve(&root_version)))
         .collect();
     let conflicts: Vec<(PackageName, Constraint)> = conflict
         .into_iter()
-        .map(|(name, spec)| (name, spec.resolve(&version)))
+        .map(|(name, spec)| (name, spec.resolve(&root_version)))
         .collect();
 
     // TODO: group `conflicts`, `root_provides` and `aliases` into a `Root` type,
@@ -171,6 +168,7 @@ pub async fn resolve(
         platform,
         preferences,
         conflicts,
+        root_version,
         root_provides,
         aliases,
     };
@@ -234,8 +232,10 @@ struct Resolver<P> {
     preferences: HashMap<PackageName, Version>,
     /// What the root conflicts with, from its `[conflict]`.
     conflicts: Vec<(PackageName, Constraint)>,
-    /// Packages the root provides/replaces, resolved to concrete versions.
-    root_provides: Vec<(PackageName, Version)>,
+    /// The root's own version, or the synthetic one when the manifest declares none.
+    root_version: Version,
+    /// Packages the root provides/replaces, as declared.
+    root_provides: Vec<(PackageName, VersionSpec)>,
     /// The root's inline aliases.
     aliases: Aliases,
 }
@@ -260,9 +260,8 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
             .into_iter()
             .chain(pins)
             .collect();
-        let requirements = self.aliases.apply(requirements);
+        let root_requires = self.aliases.apply(requirements);
 
-        let root_version = synthetic_root_version();
         let (bridge_tx, bridge_rx) = build_channel();
 
         let dispatcher = Dispatcher::new(
@@ -274,8 +273,8 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         let solve = Solve::new(
             bridge_tx,
             self.platform.clone(),
-            root_version,
-            requirements,
+            &self.root_version,
+            root_requires,
             &self.root_provides,
             &self.conflicts,
             self.preferences.clone(),
@@ -294,18 +293,4 @@ impl<P: Provider + Clone + 'static> Resolver<P> {
         // The lock records the branch an alias stands for, not the alias version.
         Ok(self.aliases.restore(packages))
     }
-}
-
-/// The synthetic version of the root package. Never appears in the output.
-///
-/// Used as the PubGrub root's version, and as the fallback the root's
-/// `[provide]`/`[replace]` specs resolve against when the manifest declares
-/// no version of its own.
-fn synthetic_root_version() -> Version {
-    Version::Numeric(NumericVersion {
-        segments: [0, 0, 0, 0],
-        stability: Stability::Stable,
-        stability_seq: 0,
-        precision: 0,
-    })
 }
