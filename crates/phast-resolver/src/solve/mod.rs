@@ -420,6 +420,7 @@ impl pubgrub::DependencyProvider for Solve {
 
     /// What `package` at `version` requires. A platform package requires nothing, and
     /// a real version is read from the dispatcher the first time it's asked about.
+    #[expect(clippy::let_and_return, reason = "every arm names its edges, so the arms read alike")]
     fn get_dependencies(
         &self,
         package: &PubGrubPackage,
