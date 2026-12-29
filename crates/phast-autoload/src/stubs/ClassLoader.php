@@ -35,6 +35,9 @@ class ClassLoader
     private bool $classMapAuthoritative = false;
 
     /**
+     * The prefix `''` holds the fallback dirs. The loader searches them when no prefix
+     * matches the class.
+     *
      * @var array<string, list<string>> PSR-4 prefix -> base dirs
      */
     private array $psr4Dirs = [];
@@ -48,6 +51,9 @@ class ClassLoader
     private array $psr4Index = [];
 
     /**
+     * The prefix `''` holds the fallback dirs. The loader searches them when no prefix
+     * matches the class.
+     *
      * @var array<string, list<string>> PSR-0 prefix -> base dirs
      */
     private array $psr0Dirs = [];
@@ -61,6 +67,28 @@ class ClassLoader
      */
     private array $missingClasses = [];
 
+    /**
+     * The project's `vendor/` directory. Null when the loader was built without one.
+     */
+    private ?string $vendorDir;
+
+    /**
+     * Registered loaders, keyed by vendor directory. Every loader in the process shares it.
+     *
+     * @var array<string, self>
+     */
+    private static array $registered = [];
+
+    /**
+     * @param string|null $vendorDir The project's `vendor/` directory. A loader without one
+     *                               still loads classes, but isn't listed in
+     *                               getRegisteredLoaders().
+     */
+    public function __construct(?string $vendorDir = null)
+    {
+        $this->vendorDir = $vendorDir;
+    }
+
     // -------------------------------------------------------------------------
     // Registration
     // -------------------------------------------------------------------------
@@ -73,6 +101,23 @@ class ClassLoader
     public function register(bool $prepend = false): void
     {
         spl_autoload_register([$this, 'loadClass'], true, $prepend);
+
+        // A loader with no vendor directory loads classes, but isn't listed.
+        if ($this->vendorDir === null) {
+            return;
+        }
+
+        // A loader registered twice is listed once, so its old entry is removed first.
+        unset(self::$registered[$this->vendorDir]);
+
+        // A prepended loader goes to the front, so it runs before the others.
+        if ($prepend) {
+            self::$registered = array_merge([$this->vendorDir => $this], self::$registered);
+            return;
+        }
+
+        // Any other loader goes to the back.
+        self::$registered[$this->vendorDir] = $this;
     }
 
     /**
@@ -81,6 +126,21 @@ class ClassLoader
     public function unregister(): void
     {
         spl_autoload_unregister([$this, 'loadClass']);
+
+        if ($this->vendorDir !== null) {
+            unset(self::$registered[$this->vendorDir]);
+        }
+    }
+
+    /**
+     * Get the registered loaders, keyed by vendor directory. The one that runs first comes
+     * first.
+     *
+     * @return array<string, self>
+     */
+    public static function getRegisteredLoaders(): array
+    {
+        return self::$registered;
     }
 
     // -------------------------------------------------------------------------
@@ -202,6 +262,66 @@ class ClassLoader
     public function isClassMapAuthoritative(): bool
     {
         return $this->classMapAuthoritative === true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Getters, for code written against Composer's loader
+    // -------------------------------------------------------------------------
+
+    /**
+     * Get the PSR-0 prefixes and their dirs, without the fallback.
+     *
+     * @return array<string, list<string>>
+     */
+    public function getPrefixes(): array
+    {
+        return array_diff_key($this->psr0Dirs, ['' => true]);
+    }
+
+    /**
+     * Get the PSR-4 prefixes and their dirs, without the fallback.
+     *
+     * @return array<string, list<string>>
+     */
+    public function getPrefixesPsr4(): array
+    {
+        return array_diff_key($this->psr4Dirs, ['' => true]);
+    }
+
+    /**
+     * Get the PSR-0 fallback dirs.
+     *
+     * @return list<string>
+     */
+    public function getFallbackDirs(): array
+    {
+        return $this->psr0Dirs[''] ?? [];
+    }
+
+    /**
+     * Get the PSR-4 fallback dirs.
+     *
+     * @return list<string>
+     */
+    public function getFallbackDirsPsr4(): array
+    {
+        return $this->psr4Dirs[''] ?? [];
+    }
+
+    /**
+     * Whether the loader searches PHP's include path. It never does.
+     */
+    public function getUseIncludePath(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Get the APCu cache prefix. Phast doesn't cache in APCu, so it's always null.
+     */
+    public function getApcuPrefix(): ?string
+    {
+        return null;
     }
 
     // -------------------------------------------------------------------------
