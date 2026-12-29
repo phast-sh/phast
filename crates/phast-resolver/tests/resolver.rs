@@ -343,6 +343,68 @@ async fn a_provide_at_any_satisfies_a_root_requirement_read_before_it() {
 }
 
 #[tokio::test]
+async fn a_provide_at_any_satisfies_a_range_away_from_the_provider_version() {
+    // `php-http/discovery` 2.0 provides `psr/http-client-implementation` at `*`.
+    // A consumer requiring `^1.0` is satisfied, because `*` provides every version.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/consumer",
+        stable(1, 0, 0),
+        vec![dependency("psr/http-client-implementation", "^1.0")],
+    );
+    provider.add_package("php-http/discovery", stable(2, 0, 0), vec![]);
+    provider.add_provide(
+        "php-http/discovery",
+        &stable(2, 0, 0),
+        "psr/http-client-implementation",
+        VersionSpec::Any,
+    );
+
+    let solution = run(
+        provider,
+        vec![
+            requirement("vendor/consumer", "^1.0"),
+            requirement("php-http/discovery", "^2.0"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(solution[&package("php-http/discovery")], stable(2, 0, 0));
+    assert!(!solution.contains_key(&package("psr/http-client-implementation")));
+}
+
+#[tokio::test]
+async fn a_provide_at_an_exact_version_outside_the_range_is_a_conflict() {
+    // The same setup, with the name provided at 2.0.0 instead of `*`.
+    // Only a provider at `*` fits every range, so `^1.0` can't be met.
+    let mut provider = MemoryProvider::new();
+    provider.add_package(
+        "vendor/consumer",
+        stable(1, 0, 0),
+        vec![dependency("psr/http-client-implementation", "^1.0")],
+    );
+    provider.add_package("php-http/discovery", stable(2, 0, 0), vec![]);
+    provider.add_provide(
+        "php-http/discovery",
+        &stable(2, 0, 0),
+        "psr/http-client-implementation",
+        VersionSpec::Exact(stable(2, 0, 0)),
+    );
+
+    let result = run(
+        provider,
+        vec![
+            requirement("vendor/consumer", "^1.0"),
+            requirement("php-http/discovery", "^2.0"),
+        ],
+    )
+    .await;
+
+    assert!(matches!(result, Err(ResolveError::Conflict(_))));
+}
+
+#[tokio::test]
 #[ignore = "fails while the version fetch in prioritize is commented out"]
 async fn a_provider_found_late_still_satisfies_a_virtual_requirement() {
     let mut provider = MemoryProvider::new();
