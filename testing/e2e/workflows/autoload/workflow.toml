@@ -1,12 +1,11 @@
-description = "The generated autoloader loads classes in a real interpreter, and --no-dev changes which ones."
+description = "The generated autoloader loads classes in a real interpreter, reports where it loads them from, and --no-dev changes which ones."
 tier        = "focused"
 network     = false
 php         = true
 
-# The only workflow that executes the PHP Phast writes. Everywhere else the generated
-# autoloader is asserted as text, which cannot tell a file that looks right from one an
-# interpreter accepts, and the stub's own tests drive it by hand from the source tree
-# rather than through anything Phast generated.
+# The only workflow that executes the autoloader Phast writes. Everywhere else it is
+# asserted as text, which cannot tell a file that looks right from one an interpreter
+# accepts.
 #
 # What makes the dump modes assertable is that they are observable from outside: a class
 # reachable under one dump and not under another. `[autoload-dev]` is the difference the
@@ -29,6 +28,27 @@ stdout = ["<p>Hello, Phast! (╯°□°)╯︵ ┻━┻</p>"]
 [[step]]
 args   = ["run", "smoke-dev"]
 stdout = ["dev helper"]
+
+# Frameworks ask the loader where things are. Symfony reads the PSR-4 prefixes to tell
+# a vendor class from a project one, and a fallback reported as the prefix "" would match
+# every class.
+[[step]]
+args   = ["run", "loader"]
+stdout = [
+    'psr-4 prefixes: {"Acme\\Blog\\Tests\\":["tests"],"Acme\\Markdown\\":["packages/markdown/src"]}',
+    'psr-4 fallback: ["lib"]',
+    'psr-0 prefixes: {"Acme_Legacy_":["legacy"]}',
+    'psr-0 fallback: ["legacy"]',
+    'use include path: false',
+    'apcu prefix: null',
+    'fallback classes: [true,true]',
+    'registered: ["vendor"]',
+    'returned first: true',
+    'appended: ["vendor","/elsewhere/vendor"]',
+    'prepended: ["/first/vendor","vendor","/elsewhere/vendor"]',
+    'unregistered: ["/first/vendor","/elsewhere/vendor"]',
+    'without a dir: ["/first/vendor","/elsewhere/vendor"]',
+]
 
 # Regenerating without them. autoload resolves nothing and downloads nothing: it rewrites
 # the maps from the lock and the tree already on disk.

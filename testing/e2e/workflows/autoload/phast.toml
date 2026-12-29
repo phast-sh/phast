@@ -11,6 +11,15 @@ type = "project"
 type = "path"
 url  = "packages/markdown"
 
+# A fallback directory for each standard, and a PSR-0 prefix, so loader.php can check
+# that the loader reports prefixes and fallbacks apart.
+[autoload.psr-4]
+"" = ["lib/"]
+
+[autoload.psr-0]
+"Acme_Legacy_" = ["legacy/"]
+""             = ["legacy/"]
+
 # Dev-only rules: present in a default dump, dropped by --no-dev. Nothing else in the
 # manifest distinguishes the two dumps.
 [autoload-dev.psr-4]
@@ -37,3 +46,7 @@ smoke-dev = '''
     echo (new Acme\Blog\Tests\Helper())->name();
     echo PHP_EOL;
 "'''
+
+# What the loader tells a framework about itself. A file, not `-r`, since the shell would
+# expand its variables inside the double quotes.
+loader = "@php loader.php"
