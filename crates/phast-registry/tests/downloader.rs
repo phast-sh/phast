@@ -1,7 +1,8 @@
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
-use phast_core::lock::phast::{DistSection, DistType, PackageDef};
+use phast_core::lock::phast::{DistSection, DistType, PackageDef, SourceRef};
+use phast_core::manifest::VcsType;
 use phast_registry::http::cache::Cache;
 use phast_registry::http::client::HttpClient;
 use phast_registry::http::downloader::Downloader;
@@ -84,6 +85,32 @@ async fn a_package_without_a_zip_dist_is_passed_over() {
     assert!(!vendor.join("acme/member").exists());
     assert!(!vendor.join("acme/local").exists());
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_package_with_only_a_git_source_fails_the_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let packages = vec![PackageDef {
+        source: Some(SourceRef {
+            vcs_type: VcsType::Git,
+            url: "https://example.com/pkg.git".to_owned(),
+            reference: "deadbeef".to_owned(),
+        }),
+        ..package("acme/pkg", None)
+    }];
+
+    let error = Downloader::new(
+        HttpClient::new().unwrap(),
+        Cache::new(tmp.path().join("cache")),
+    )
+    .download(&packages, &tmp.path().join("vendor"), |_, _| {})
+    .await
+    .unwrap_err();
+
+    // Skipping it would report an install that left nothing in `vendor/`.
+    let message = format!("{error:#}");
+    assert!(message.contains("acme/pkg"), "{message}");
+    assert!(message.contains("https://example.com/pkg.git"), "{message}");
 }
 
 #[tokio::test]
