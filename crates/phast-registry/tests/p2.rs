@@ -148,6 +148,17 @@ fn an_entry_that_does_not_deserialize_is_dropped() {
 }
 
 #[test]
+fn a_keywords_string_does_not_drop_the_version() {
+    let entries = vec![json!({ "version": "1.0.0", "keywords": "one, two" })];
+
+    // packages.drupal.org publishes keywords this way. Phast only records them,
+    // so it leaves out the keywords it can't read and keeps the version.
+    let versions = expand_versions(entries, false);
+    assert_eq!(versions.len(), 1);
+    assert!(versions[0].keywords.is_empty());
+}
+
+#[test]
 fn a_field_the_type_does_not_know_is_ignored() {
     let entries = vec![json!({ "version": "1.0.0", "funding": [{ "type": "github" }] })];
 
