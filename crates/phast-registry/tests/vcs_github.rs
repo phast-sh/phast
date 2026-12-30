@@ -108,12 +108,24 @@ fn a_host_with_no_driver_is_not_recognized() {
 }
 
 #[test]
-fn an_scp_style_remote_is_not_a_url_but_an_ssh_one_is() {
-    // `git@github.com:acme/widget.git` is git's own syntax, not a URL, so it
-    // parses as nothing; the `ssh://` spelling does parse and names the host,
-    // and the driver reaches the repository over the API either way.
-    assert!(host_for("git@github.com:acme/widget.git", client()).is_none());
-    assert!(host_for("ssh://git@github.com/acme/widget.git", client()).is_some());
+fn an_scp_style_remote_resolves_like_its_ssh_url() {
+    // `git@github.com:acme/widget.git` is git's own syntax rather than a URL, and the
+    // form most projects copy from GitHub. The driver reaches the repository over the
+    // API either way, so both spellings name the same one.
+    let remotes = [
+        "git@github.com:acme/widget.git",
+        "ssh://git@github.com/acme/widget.git",
+    ];
+
+    for url in remotes {
+        let Some(Host::GitHub(host)) = host_for(url, client()) else {
+            panic!("expected {url} to resolve to github.com");
+        };
+        assert_eq!(
+            host.dist("v1.0.0").url,
+            "https://api.github.com/repos/acme/widget/zipball/v1.0.0",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
