@@ -462,8 +462,18 @@ impl RegistryProvider {
 
     /// Resolve a registry-relative template URL to an absolute URL.
     fn to_abs_url(&self, template: &str) -> String {
-        if Url::parse(template).is_ok() {
+        let url = Url::parse(template);
+        // A full URL is used as published, since a registry may serve metadata
+        // from another host.
+        if url.is_ok() {
             return template.to_owned();
+        }
+
+        let url = Url::parse(&self.base_url).and_then(|base| base.join(template));
+        // A template starting with `/` is relative to the registry's host,
+        // not its path.
+        if template.starts_with('/') && let Ok(url) = url {
+            return url.into();
         }
 
         format!("{}{}", self.base_url, template)
