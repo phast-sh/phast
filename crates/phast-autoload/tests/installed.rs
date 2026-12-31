@@ -38,6 +38,22 @@ const UNSAFE_RECORD: &str = indoc! {r#"
     }
 "#};
 
+/// The entry Composer 2 writes for `psr/log` 3.0.2, with the reference under `dist`
+/// and `source` rather than at the top level.
+const COMPOSER_PSR_LOG_RECORD: &str = indoc! {r#"
+    {
+        "packages": [
+            {
+                "name": "psr/log",
+                "version": "3.0.2",
+                "version_normalized": "3.0.2.0",
+                "source": {"type": "git", "reference": "f16e1d5863e37f8d8c2a01719f5b34baa2b714d3"},
+                "dist": {"type": "zip", "reference": "f16e1d5863e37f8d8c2a01719f5b34baa2b714d3"}
+            }
+        ]
+    }
+"#};
+
 /// A lock with no packages of either kind and no root autoload rules.
 fn lock() -> PhastLock {
     PhastLock {
@@ -84,6 +100,14 @@ fn entry<'a>(json: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
         .iter()
         .find(|p| p["name"] == name)
         .unwrap_or_else(|| panic!("no installed.json entry for {name}"))
+}
+
+/// A `vendor/` directory whose `composer/installed.json` holds `json`.
+fn vendor(json: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir_all(tmp.path().join("composer")).unwrap();
+    std::fs::write(tmp.path().join("composer/installed.json"), json).unwrap();
+    tmp
 }
 
 // ---------------------------------------------------------------------------
@@ -487,18 +511,99 @@ fn written_drops_a_name_that_is_not_vendor_package() {
     assert_eq!(installed::written(tmp.path()), names(&["vendor/a"]));
 }
 
-/// A `vendor/` directory whose `composer/installed.json` holds `json`.
-fn vendor(json: &str) -> TempDir {
-    let tmp = TempDir::new().unwrap();
-    std::fs::create_dir_all(tmp.path().join("composer")).unwrap();
-    std::fs::write(tmp.path().join("composer/installed.json"), json).unwrap();
-    tmp
-}
-
 /// The names as `PackageName`s, the shape `written` returns.
 fn names(values: &[&str]) -> Vec<PackageName> {
     values
         .iter()
         .map(|value| PackageName::new(*value))
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// installed.json: whether vendor/ holds what the lock says
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_package_recorded_at_its_locked_version_and_reference_is_current() {
+    let tmp = recorded(&[locked("vendor/a", "1.0.0", "aaa")]);
+
+    let packages = [locked("vendor/a", "1.0.0", "aaa")];
+    assert!(installed::current(tmp.path(), &packages).contains("vendor/a"));
+}
+
+#[test]
+fn a_package_recorded_at_another_version_is_not_current() {
+    let tmp = recorded(&[locked("vendor/a", "1.0.0", "aaa")]);
+
+    let packages = [locked("vendor/a", "1.1.0", "bbb")];
+    assert!(installed::current(tmp.path(), &packages).is_empty());
+}
+
+#[test]
+fn a_package_missing_from_the_record_is_not_current() {
+    let tmp = recorded(&[locked("vendor/a", "1.0.0", "aaa")]);
+
+    // A package added to the lock since the last install.
+    let packages = [locked("vendor/b", "1.0.0", "aaa")];
+    assert!(installed::current(tmp.path(), &packages).is_empty());
+}
+
+#[test]
+fn a_branch_recorded_at_another_commit_is_not_current() {
+    let tmp = recorded(&[locked("vendor/a", "dev-main", "aaa")]);
+
+    // The version stays `dev-main` when the branch moves, and only the reference changes.
+    let packages = [locked("vendor/a", "dev-main", "bbb")];
+    assert!(installed::current(tmp.path(), &packages).is_empty());
+}
+
+#[test]
+fn a_package_without_a_reference_is_current_at_its_version() {
+    // A path package or a metapackage has no reference, so only the version is compared.
+    let tmp = recorded(&[package("vendor/a", "1.0.0")]);
+
+    let packages = [package("vendor/a", "1.0.0")];
+    assert!(installed::current(tmp.path(), &packages).contains("vendor/a"));
+}
+
+#[test]
+fn current_reads_the_reference_composer_wrote_under_dist() {
+    let tmp = vendor(COMPOSER_PSR_LOG_RECORD);
+
+    let packages = [locked(
+        "psr/log",
+        "3.0.2",
+        "f16e1d5863e37f8d8c2a01719f5b34baa2b714d3",
+    )];
+    assert!(installed::current(tmp.path(), &packages).contains("psr/log"));
+}
+
+#[test]
+fn nothing_is_current_without_a_readable_record() {
+    let packages = [locked("vendor/a", "1.0.0", "aaa")];
+
+    let empty = TempDir::new().unwrap();
+    assert!(installed::current(empty.path(), &packages).is_empty());
+
+    let unreadable = vendor("not json");
+    assert!(installed::current(unreadable.path(), &packages).is_empty());
+}
+
+/// The package `name` at `version`, from a git source at `reference`.
+fn locked(name: &str, version: &str, reference: &str) -> PackageDef {
+    PackageDef {
+        source: Some(source(reference)),
+        ..package(name, version)
+    }
+}
+
+/// A `vendor/` directory where an install recorded `packages`.
+fn recorded(packages: &[PackageDef]) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let lock = PhastLock {
+        packages: packages.to_vec(),
+        ..lock()
+    };
+    Installed::new(tmp.path(), true).write(&lock).unwrap();
+    tmp
 }
