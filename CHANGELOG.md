@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.4](https://github.com/phast-sh/phast/releases/tag/v0.1.4)
+
+Released on 2026-12-31. 🎄
+
+### Bug fixes
+
+- Let a `replace` or `provide` at `*` satisfy any version of the name ([#79](https://github.com/phast-sh/phast/pull/79))
+- Let code written against Composer's class loader read its prefixes and registered loaders, so Laravel 13's tests run ([#80](https://github.com/phast-sh/phast/pull/80)), reported by @rabin-io in [#58](https://github.com/phast-sh/phast/issues/58), first fix suggested by @kayw-geek in [#24](https://github.com/phast-sh/phast/pull/24)
+- Resolve a `metadata-url` starting with a slash against the registry's host, so packages.drupal.org packages are found ([#81](https://github.com/phast-sh/phast/pull/81)), reported by @mialdi98 in [#69](https://github.com/phast-sh/phast/issues/69)
+- Keep a registry version whose `keywords`, `authors` or `support` has another shape, and read a response without `packages` as empty ([#82](https://github.com/phast-sh/phast/pull/82)), reported by @mialdi98 in [#73](https://github.com/phast-sh/phast/issues/73)
+- Keep each registry's metadata cache apart, so one registry's cached response is never served for another ([#83](https://github.com/phast-sh/phast/pull/83)), reported by @mialdi98 in [#71](https://github.com/phast-sh/phast/issues/71)
+- Read `repositories` written as an object, and keep Packagist off when `composer.json` turns it off ([#84](https://github.com/phast-sh/phast/pull/84)), reported by @mialdi98 in [#75](https://github.com/phast-sh/phast/issues/75)
+- Accept SCP-style git remotes such as `git@github.com:owner/repo.git` for vcs repositories ([#85](https://github.com/phast-sh/phast/pull/85)), reported by @mialdi98 in [#70](https://github.com/phast-sh/phast/issues/70)
+- Fail the install when a package is published only as a git source, instead of reporting success with nothing in `vendor/` ([#86](https://github.com/phast-sh/phast/pull/86)), reported by @mialdi98 in [#72](https://github.com/phast-sh/phast/issues/72)
+- Download a package again when its locked version changes, instead of keeping the old files in `vendor/` ([#87](https://github.com/phast-sh/phast/pull/87))
+
 ## [0.1.3](https://github.com/phast-sh/phast/releases/tag/v0.1.3)
 
 Released on 2026-12-23.
