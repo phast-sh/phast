@@ -11,13 +11,13 @@
 
 use std::path::Path;
 
-use phast_core::manifest::Manifest;
-use phast_core::manifest::composer::ComposerManifest;
+use phast_core::manifest::composer::{ComposerManifest, disables_packagist};
 use phast_core::manifest::phast::{
     AutoloadSection, ConfigSection, ConflictSection, DependencySpec, ExtraSection, PackageSection,
     PhastManifest, Platform, ProvideSection, ReplaceSection, RepositoryDef, RequireSection,
     ScriptsSection, SourceSpec, SourcesSection, SuggestSection,
 };
+use phast_core::manifest::{Manifest, RepositoryType};
 use phast_core::toml::from_json;
 use phast_registry::http::auth::AuthConfig;
 
@@ -277,6 +277,16 @@ fn build_sources(base: &Path, repositories: &[JsonValue]) -> (Vec<RepositoryDef>
     let mut sources = Vec::new();
 
     for repository in repositories {
+        if disables_packagist(repository) {
+            repos.push(RepositoryDef {
+                repo_type: RepositoryType::Packagist,
+                url:       None,
+                name:      None,
+                default:   false,
+            });
+            continue;
+        }
+
         let Some(object) = repository
             .as_object() else
         {

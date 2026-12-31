@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value::Bool;
 use thiserror::Error;
 
 /// Raw deserialization target for `composer.json`.
@@ -95,7 +96,7 @@ pub struct ComposerManifest {
     pub scripts: IndexMap<String, Script>,
 
     /// Additional package repositories declared in the manifest.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "repositories")]
     pub repositories: Vec<serde_json::Value>,
 
     /// Arbitrary extra data passed through from the manifest unchanged.
@@ -352,4 +353,43 @@ impl ComposerManifest {
             extra: self.extra,
         })
     }
+}
+
+/// Whether `repository` turns Packagist off: `{"packagist.org": false}`, or the older
+/// `{"packagist": false}`.
+pub fn disables_packagist(repository: &serde_json::Value) -> bool {
+    let Some(object) = repository.as_object() else {
+        return false;
+    };
+    object.len() == 1
+        && ["packagist.org", "packagist"]
+            .iter()
+            .any(|name| object.get(*name) == Some(&Bool(false)))
+}
+
+/// Read `repositories` written as a list or as an object, in the order they're declared.
+///
+/// In the object form, a key set to `false` turns that repository off, so it becomes the
+/// list form's `{"name": false}` and the rest of Phast sees one shape.
+fn repositories<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Repositories {
+        List(Vec<serde_json::Value>),
+        Named(IndexMap<String, serde_json::Value>),
+    }
+
+    Ok(match Repositories::deserialize(deserializer)? {
+        Repositories::List(list) => list,
+        Repositories::Named(named) => named
+            .into_iter()
+            .map(|(name, repository)| match repository {
+                Bool(false) => serde_json::json!({ name: false }),
+                repository => repository,
+            })
+            .collect(),
+    })
 }

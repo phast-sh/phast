@@ -7,6 +7,7 @@
 //!
 //! Private to `phast-core`.
 
+use super::composer::disables_packagist;
 use super::phast::RepositoryDef;
 use super::{PlatformCheck, Repository, RepositoryType};
 use crate::package::PackageName;
@@ -208,6 +209,17 @@ pub(super) fn parse_toml_repository(
 pub(super) fn parse_json_repository(
     repository: JsonValue,
 ) -> Result<Option<Repository>, String> {
+    // A Packagist entry without a url is how Phast says Packagist is off.
+    if disables_packagist(&repository) {
+        return Ok(
+            Some(Repository::Packagist {
+                url:     None,
+                name:    None,
+                default: false,
+            }),
+        );
+    }
+
     let object = repository
         .as_object()
         .ok_or_else(|| "repository entry must be a JSON object".to_owned())?;
