@@ -1,18 +1,18 @@
 //! Populating `vendor/` from a download plan.
 //!
-//! Two halves: [`plan_install`], [`changed_versions`] and [`unverified_packages`] decide
-//! *what* to fetch and touch no disk, while [`Vendor`] checks what is already there and does
-//! the fetching. The split keeps the Installer free of download mechanics: it builds a plan
-//! and hands it to [`Vendor`].
+//! Two halves: [`plan_install`] and [`unverified_packages`] decide *what* to fetch and
+//! don't touch the disk, while [`Vendor`] checks what is already there and does the fetching.
+//! The split keeps the Installer free of download mechanics: it builds a plan and hands it
+//! to [`Vendor`].
 
 use crate::hints;
 use crate::installer::path_linker::PathLinker;
 use crate::output::Printer;
 
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use phast_autoload::installed;
 use phast_core::lock::phast::{PackageDef, PhastLock};
 use phast_registry::http::downloader::Downloader;
 use phast_workspace::graph;
@@ -84,15 +84,10 @@ impl Vendor {
         self.download(to_install, Action::Install).await
     }
 
-    /// Download packages whose version changed, or whose directory is absent.
-    ///
-    /// `changed` carries the names whose resolved version differs from the
-    /// previous lock; those are re-fetched even when already populated.
-    pub async fn update(&self, packages: Vec<PackageDef>, changed: &HashSet<String>) -> Result<()> {
-        let to_download: Vec<PackageDef> = packages
-            .into_iter()
-            .filter(|p| changed.contains(&p.name) || !self.is_populated(&p.name))
-            .collect();
+    /// After an update, download the packages that `vendor/` doesn't hold at
+    /// their locked version.
+    pub async fn update(&self, packages: Vec<PackageDef>) -> Result<()> {
+        let to_download = self.missing(packages);
 
         if to_download.is_empty() {
             self.printer
@@ -139,20 +134,23 @@ impl Vendor {
         Ok(())
     }
 
-    /// The packages in `packages` that `vendor/` does not hold yet, which is what
-    /// [`install`](Self::install) downloads, and what a dry run reports.
+    /// The packages in `packages` that `vendor/` doesn't hold at their locked version:
+    /// the directory is absent or empty, or the last install recorded another version
+    /// or reference. [`install`](Self::install) and [`update`](Self::update) download
+    /// these, and a dry run reports them.
     pub fn missing(&self, packages: Vec<PackageDef>) -> Vec<PackageDef> {
+        let current = installed::current(&self.vendor_dir, &packages);
+
         packages
             .into_iter()
-            .filter(|p| !self.is_populated(&p.name))
+            .filter(|p| !current.contains(&p.name) || !self.is_populated(&p.name))
             .collect()
     }
 
     /// Whether the package's directory exists and holds at least one entry.
     ///
-    /// The version is not part of the question, so a directory left by an older release
-    /// answers yes. That is why `install` on its own cannot notice a version change, and why
-    /// `update` passes `changed` alongside the plan to force those packages through anyway.
+    /// The last install's record can name a package whose directory was deleted since,
+    /// so the record alone doesn't decide.
     #[rustfmt::skip]
     fn is_populated(&self, name: &str) -> bool {
         let dir = self.vendor_dir.join(name);
@@ -204,29 +202,5 @@ pub fn unverified_packages(packages: &[PackageDef]) -> Vec<&str> {
                 .is_some_and(|d| d.shasum.as_deref().is_none_or(str::is_empty))
         })
         .map(|p| p.name.as_str())
-        .collect()
-}
-
-/// Names whose resolved version differs between `old` and `new`.
-///
-/// A package absent from `old` (newly added) counts as changed. Used by the
-/// update flow to force a re-download even when the package directory is
-/// already populated with the previous version.
-pub fn changed_versions(old: Option<&PhastLock>, new: &PhastLock) -> HashSet<String> {
-    let locked: HashMap<&str, &str> = old
-        .iter()
-        .flat_map(|l| l.packages.iter().chain(l.packages_dev.iter()))
-        .map(|p| (p.name.as_str(), p.version.as_str()))
-        .collect();
-
-    new.packages
-        .iter()
-        .chain(new.packages_dev.iter())
-        .filter(|p| {
-            locked
-                .get(p.name.as_str())
-                .is_none_or(|old| *old != p.version.as_str())
-        })
-        .map(|p| p.name.clone())
         .collect()
 }

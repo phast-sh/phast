@@ -390,8 +390,7 @@ impl Installer {
             .await?;
 
         let planned = vendor::plan_install(&lock, None, options.no_dev);
-        let changed = vendor::changed_versions(old_lock.as_ref(), &lock);
-        self.vendor.update(planned, &changed).await?;
+        self.vendor.update(planned).await?;
 
         self.prune(&lock, options.no_dev)?;
         self.autoload(&lock, options.no_dev, false)?;

@@ -322,6 +322,140 @@ async fn install_member_without_a_name_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
+// Replacing a package whose locked version changed
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn install_replaces_a_package_whose_locked_version_changed() {
+    let registry = MockRegistry::start().await;
+    registry
+        .mount("vendor/alpha", &["1.0.0", "1.1.0"], json!({}))
+        .await;
+
+    let project = Project::new().manifest(indoc! {r#"
+        [package]
+        name = "acme/my-project"
+        type = "project"
+
+        [require]
+        "vendor/alpha" = "1.0.0"
+    "#});
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    let project = project.manifest(indoc! {r#"
+        [package]
+        name = "acme/my-project"
+        type = "project"
+
+        [require]
+        "vendor/alpha" = "1.1.0"
+    "#});
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    assert!(
+        project
+            .read("vendor/vendor/alpha/composer.json")
+            .contains("1.1.0"),
+        "vendor/ kept 1.0.0 after the lock moved to 1.1.0",
+    );
+}
+
+#[tokio::test]
+async fn install_dry_run_lists_a_package_whose_locked_version_changed() {
+    let registry = MockRegistry::start().await;
+    registry
+        .mount("vendor/alpha", &["1.0.0", "1.1.0"], json!({}))
+        .await;
+
+    let project = Project::new().manifest(indoc! {r#"
+        [package]
+        name = "acme/my-project"
+        type = "project"
+
+        [require]
+        "vendor/alpha" = "1.0.0"
+    "#});
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    let project = project.manifest(indoc! {r#"
+        [package]
+        name = "acme/my-project"
+        type = "project"
+
+        [require]
+        "vendor/alpha" = "1.1.0"
+    "#});
+    project
+        .cmd()
+        .args(["lock", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    project
+        .cmd()
+        .args(["install", "--dry-run", "--registry-url", &registry.uri()])
+        .assert()
+        .success()
+        .stdout(contains("Would install vendor/alpha"));
+}
+
+#[tokio::test]
+async fn install_downloads_nothing_when_vendor_matches_the_lock() {
+    let registry = registry().await;
+    let project = project();
+
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+    let requests = registry.requests().await;
+
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success()
+        .stdout(contains("Nothing to install"));
+
+    assert_eq!(registry.requests().await, requests);
+}
+
+#[tokio::test]
+async fn install_restores_a_package_whose_directory_was_deleted() {
+    let registry = registry().await;
+    let project = project();
+
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    std::fs::remove_dir_all(project.root().join("vendor/vendor/alpha")).unwrap();
+
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    assert!(project.root().join("vendor/vendor/alpha").is_dir());
+}
+
+// ---------------------------------------------------------------------------
 // Emptying vendor/ of what left the lock
 // ---------------------------------------------------------------------------
 
