@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use phast_core::lock::phast::{DistType, PackageDef};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
@@ -80,9 +80,10 @@ impl Downloader {
     /// `on_progress` is called with the package name and version after each
     /// package is extracted, in completion order (fastest packages first).
     ///
-    /// A package carrying no `dist`, or a `dist` that is not a zip, is skipped
-    /// without a callback, so a workspace member or a path package passes through
-    /// untouched. The first failure returns while other tasks are still in flight, so
+    /// A package with nothing to fetch, or a `dist` that is not a zip, is skipped
+    /// without a callback, so a metapackage or a path package passes through
+    /// untouched. A package with only a git `source` is an error, since Phast can't
+    /// clone one yet. The first failure returns while other tasks are still in flight, so
     /// which of the remaining packages reached `vendor/` is not something a caller can
     /// infer from the error.
     pub async fn download(
@@ -96,9 +97,16 @@ impl Downloader {
         let mut extract_set: JoinSet<anyhow::Result<(String, String)>> = JoinSet::new();
 
         for package in packages {
-            // Skip packages with nothing to fetch
-            // (e.g. workspace members).
             let Some(dist) = &package.dist else {
+                // Without a dist, a git source would have to be cloned, which Phast can't do yet.
+                if let Some(source) = &package.source {
+                    bail!(hints::source_only(
+                        &package.name,
+                        &package.version,
+                        &source.url,
+                    ));
+                }
+                // Nothing to fetch, such as a metapackage.
                 continue;
             };
             // This stage only handles zip archives;
