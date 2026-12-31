@@ -186,6 +186,18 @@ fn write_metadata_without_etag_skips_sidecar() {
 }
 
 #[test]
+fn write_metadata_without_etag_removes_the_old_one() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path());
+    let name = PackageName::new("vendor/pkg");
+    cache.write_metadata(&name, MetadataKind::Tagged, "old", Some("\"etag-old\""));
+    cache.write_metadata(&name, MetadataKind::Tagged, "new", None);
+
+    // A kept ETag would belong to the old body, and a 304 for it would serve the new one.
+    assert!(cache.read_etag(&name, MetadataKind::Tagged).is_none());
+}
+
+#[test]
 fn tagged_and_dev_kinds_cache_independently() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path());

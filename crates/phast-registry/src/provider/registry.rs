@@ -106,34 +106,27 @@ pub struct RegistryProvider {
 
 #[rustfmt::skip]
 impl RegistryProvider {
-    /// Create a new provider pointing at `base_url` with the given minimum stability and age.
+    /// Create a provider for the registry at `base_url`, caching its metadata in `cache`
+    /// apart from other registries'.
     ///
     /// The caller supplies the shared HTTP client so that the metadata fetch and
     /// archive download phases reuse the same connection pool.
-    pub fn new(base_url: impl Into<String>, client: HttpClient, options: RegistryOptions) -> Self {
-        let base_url = base_url.into();
-        let host = Url::parse(&base_url)
+    pub fn new(base_url: impl Into<String>, client: HttpClient, cache: Cache, options: RegistryOptions) -> Self {
+        let url  = base_url.into();
+        let host = Url::parse(&url)
             .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
+            .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
+
         Self {
-            base_url,
+            base_url:    url,
             api_version: Arc::new(OnceCell::new()),
             http_client: client,
-            cache: Cache::new(Cache::default_root()).with_host(host),
-            filters: VersionFilter::all(&options),
-            parsed: Arc::new(DashMap::new()),
-            rejections: Arc::new(DashMap::new()),
+            cache:       cache.with_host(host),
+            filters:     VersionFilter::all(&options),
+            parsed:      Arc::new(DashMap::new()),
+            rejections:  Arc::new(DashMap::new()),
         }
-    }
-
-    /// Replace the cache wholesale, `cache` being used exactly as handed over.
-    ///
-    /// That includes its host scoping, so a cache built without one drops the
-    /// per-registry `metadata/{host}/` split that [`new`](Self::new) sets up.
-    pub fn with_cache(mut self, cache: Cache) -> Self {
-        self.cache = cache;
-        self
     }
 
     /// Every package a lookup rejected versions of, with the versions and why.

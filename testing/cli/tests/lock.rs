@@ -171,6 +171,21 @@ async fn lock_records_the_resolved_packages() {
 }
 
 #[tokio::test]
+async fn lock_caches_each_registry_under_its_host() {
+    let registry = registry().await;
+    let project = project();
+
+    project
+        .cmd()
+        .args(["lock", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    let metadata = project.cache().join("metadata/127.0.0.1/vendor/alpha.json");
+    assert!(metadata.is_file(), "missing {}", metadata.display());
+}
+
+#[tokio::test]
 async fn lock_includes_dev_dependencies() {
     let registry = registry().await;
     let project = project();

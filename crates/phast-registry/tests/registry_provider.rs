@@ -36,10 +36,8 @@ fn options() -> RegistryOptions {
 }
 
 /// A provider reading the registry at `url`, caching into `dir` and filtering by `options`.
-#[rustfmt::skip]
 fn provider(url: &str, dir: &Path, options: RegistryOptions) -> RegistryProvider {
-    RegistryProvider::new(url, HttpClient::new().unwrap(), options)
-        .with_cache(Cache::new(dir))
+    RegistryProvider::new(url, HttpClient::new().unwrap(), Cache::new(dir), options)
 }
 
 /// Answer discovery on `server` with `template` as the metadata-url, which is
