@@ -29,7 +29,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use phast_core::package::{PackageName, is_platform};
-use phast_version::{Constraint, Version};
+use phast_version::{Constraint, NumericVersion, Stability, Version, VersionSpec};
 
 use pubgrub::{Dependencies, PackageResolutionStatistics, Ranges, resolve};
 
@@ -40,9 +40,6 @@ pub struct Solve {
     bridge: BridgeSender,
     /// Platform packages (php, ext-*), each at the one version the environment has.
     platform: HashMap<PackageName, Version>,
-    /// The version the synthetic root resolves at: the manifest's own where it
-    /// declares one, and a synthetic `0.0.0.0` where it does not.
-    root_version: Version,
     /// What the solve has learned so far.
     ///
     /// PubGrub asks through `&self`, and only the solver's thread asks, so one `RefCell`
@@ -67,33 +64,37 @@ pub struct Solve {
 struct Answers {
     /// The versions given for each name.
     versions: HashMap<PackageName, Vec<Version>>,
-    /// What each package version was said to require.
-    dependencies: HashMap<(PackageName, Version), Edges>,
+    /// What the root and each package version were said to require.
+    dependencies: HashMap<(PubGrubPackage, Version), Edges>,
 }
 
 impl Solve {
     /// A solve that answers PubGrub over `bridge`.
     ///
-    /// The `root_*` arguments describe the root: what it requires, what it provides and
-    /// replaces, and what it conflicts with. Every other argument becomes the field of
-    /// the same name.
+    /// The `root_*` arguments describe the root: what it requires, its own version,
+    /// what it provides and replaces, and what it conflicts with. Every other argument
+    /// becomes the field of the same name.
     #[rustfmt::skip]
     pub fn new(
         bridge: BridgeSender,
         platform: HashMap<PackageName, Version>,
-        root_version: Version,
+        root_version: &Version,
         root_requires: Vec<(PackageName, Constraint)>,
-        root_provides: &[(PackageName, Version)],
+        root_provides: &[(PackageName, VersionSpec)],
         root_conflicts: &[(PackageName, Constraint)],
         preferences: HashMap<PackageName, Version>,
     ) -> Self {
-        let graph   = RefCell::new(Graph::new(root_requires, root_provides, root_conflicts));
+        let graph = RefCell::new(Graph::new(
+            root_version,
+            root_requires,
+            root_provides,
+            root_conflicts,
+        ));
         let answers = RefCell::new(Answers::default());
 
         Self {
             bridge,
             platform,
-            root_version,
             graph,
             answers,
             preferences,
@@ -111,7 +112,7 @@ impl Solve {
     pub fn run(&self) -> Result<HashMap<PackageName, Version>, ResolveError> {
         loop {
             self.answers.replace(Answers::default());
-            let solved = resolve(self, PubGrubPackage::Root, self.root_version.clone());
+            let solved = resolve(self, PubGrubPackage::Root, synthetic_root_version());
 
             // The graph knows the late facts from the start now.
             if self.answers_changed() {
@@ -143,11 +144,11 @@ impl Solve {
             graph.versions(name).as_ref() != Some(given)
         });
 
-        // A version gains an edge for each conflict rule against it
-        // that arrives after its dependencies were given.
-        let dependencies = answers.dependencies.iter().any(|((name, version), given)| {
-            let package = PubGrubPackage::Package(name.clone());
-            graph.dependencies(&package, version).as_ref() != Some(given)
+        // A version gains an edge for each conflict rule against it that arrives
+        // after its dependencies were given. A requirement, the root's included,
+        // widens for each provider at `*` that arrives late.
+        let dependencies = answers.dependencies.iter().any(|((package, version), given)| {
+            graph.dependencies(package, version).as_ref() != Some(given)
         });
 
         versions || dependencies
@@ -266,10 +267,23 @@ impl Solve {
 
         self.answers.borrow_mut()
             .dependencies
-            .insert((name.clone(), version.clone()), dependencies.clone());
+            .insert((package, version.clone()), dependencies.clone());
 
         Ok(dependencies)
     }
+}
+
+/// The synthetic version of the root package. It never appears in the output.
+///
+/// PubGrub knows the root by this version. It is also the root's own version when the
+/// manifest declares none.
+pub(crate) fn synthetic_root_version() -> Version {
+    Version::Numeric(NumericVersion {
+        segments: [0, 0, 0, 0],
+        stability: Stability::Stable,
+        stability_seq: 0,
+        precision: 0,
+    })
 }
 
 /// Priority bands for PubGrub package resolution (all wrapped in `Reverse`).
@@ -365,8 +379,8 @@ impl pubgrub::DependencyProvider for Solve {
     ) -> Result<Option<Version>, ResolveError> {
         match package {
             PubGrubPackage::Root => {
-                let version = &self.root_version;
-                Ok(range.contains(version).then(|| version.clone()))
+                let root_version = synthetic_root_version();
+                Ok(range.contains(&root_version).then_some(root_version))
             },
             PubGrubPackage::Package(name) => {
                 if let Some(v) = self.platform.get(name) {
@@ -406,24 +420,44 @@ impl pubgrub::DependencyProvider for Solve {
 
     /// What `package` at `version` requires. A platform package requires nothing, and
     /// a real version is read from the dispatcher the first time it's asked about.
+    #[expect(clippy::let_and_return, reason = "every arm names its edges, so the arms read alike")]
     fn get_dependencies(
         &self,
         package: &PubGrubPackage,
         version: &Version,
     ) -> Result<Dependencies<PubGrubPackage, Ranges<Version>, String>, ResolveError> {
         let edges = match package {
-            PubGrubPackage::Root if version != &self.root_version => {
+            PubGrubPackage::Root if *version != synthetic_root_version() => {
                 return Ok(Dependencies::Unavailable("unknown root version".into()));
             },
             PubGrubPackage::Package(name) if self.platform.contains_key(name) => {
-                Edges::default()
+                let edges = Edges::default();
+                edges
             },
             PubGrubPackage::Package(name) => {
-                self.fetch_dependencies(name, version)?
+                let edges = self.fetch_dependencies(name, version)?;
+                edges
             },
-            PubGrubPackage::Root | PubGrubPackage::Conflict(_) => {
+            PubGrubPackage::Root => {
                 let graph = self.graph.borrow();
-                graph.dependencies(package, version).expect("the graph always knows the root and its rules")
+                let edges = graph
+                    .dependencies(package, version)
+                    .expect("the graph always knows the root");
+
+                // PubGrub reads the root first, before any provider is known. A provider
+                // at `*` read later widens the root's requirements, so the root's edges
+                // are recorded too, and a run that used the narrow ones solves again.
+                self.answers.borrow_mut()
+                    .dependencies
+                    .insert((package.clone(), version.clone()), edges.clone());
+                edges
+            },
+            PubGrubPackage::Conflict(_) => {
+                let graph = self.graph.borrow();
+                let edges = graph
+                    .dependencies(package, version)
+                    .expect("the graph always knows its rules");
+                edges
             },
         };
 

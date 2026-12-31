@@ -5,6 +5,7 @@ use phast_core::lock::phast::{DistType, PackageDef};
 use phast_core::package::PackageName;
 use phast_registry::provider::{Lockable, PathProvider};
 use phast_resolver::provider::Provider;
+use phast_version::VersionSpec;
 use phast_version::parser::{parse_constraint, parse_version};
 
 use indoc::indoc;
@@ -272,7 +273,7 @@ async fn a_conflict_is_reported_with_its_constraint() {
 }
 
 #[tokio::test]
-async fn replace_and_provide_specs_resolve_against_the_package_version() {
+async fn replace_and_provide_specs_are_kept_as_declared() {
     let manifest = indoc! {r#"
         [package]
         name    = "acme/bundle"
@@ -291,18 +292,19 @@ async fn replace_and_provide_specs_resolve_against_the_package_version() {
     let version = parse_version("1.2.3").unwrap();
 
     // A path package states what it replaces and provides exactly as a registry one would.
+    // The solver reads `self.version` against the package's version, so it stays as written.
     let metadata = provider.metadata(&name, &version).await.unwrap();
-    // `self.version` is the package's own version, and an exact spec is itself,
-    // so a monorepo sibling pin lands the way a registry package's would.
-    let replaced = parse_version("1.2.3").unwrap();
     assert_eq!(
         metadata.replace,
-        vec![(PackageName::new("acme/old"), replaced)],
+        vec![(PackageName::new("acme/old"), VersionSpec::SelfVersion)],
     );
     let provided = parse_version("2.0.0").unwrap();
     assert_eq!(
         metadata.provide,
-        vec![(PackageName::new("virtual/iface"), provided)],
+        vec![(
+            PackageName::new("virtual/iface"),
+            VersionSpec::Exact(provided),
+        )],
     );
 }
 

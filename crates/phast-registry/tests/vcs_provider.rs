@@ -9,7 +9,7 @@ use phast_registry::vcs::Host;
 use phast_registry::vcs::github::GitHubHost;
 use phast_resolver::provider::Provider;
 use phast_version::parser::{parse_constraint, parse_version};
-use phast_version::{Constraint, Stability, Version};
+use phast_version::{Constraint, Stability, Version, VersionSpec};
 
 use indoc::indoc;
 use serde_json::json;
@@ -537,7 +537,7 @@ async fn a_conflict_is_reported_with_its_constraint() {
 }
 
 #[tokio::test]
-async fn replace_and_provide_specs_resolve_against_the_resolved_version() {
+async fn replace_and_provide_specs_are_kept_as_declared() {
     let server = MockServer::start().await;
     let manifest = indoc! {r#"
         {
@@ -550,16 +550,16 @@ async fn replace_and_provide_specs_resolve_against_the_resolved_version() {
     let name = provider.name().clone();
     let version = parse_version("1.0.0").unwrap();
 
-    // Both sentinels resolve to the version the ref surfaced as, so a git package
-    // states what it replaces and provides exactly as a registry one would.
+    // A git package states what it replaces and provides. Both sentinels
+    // stay as written, and the solver reads them.
     let metadata = provider.metadata(&name, &version).await.unwrap();
     assert_eq!(
         metadata.replace,
-        vec![(PackageName::new("acme/old"), version.clone())],
+        vec![(PackageName::new("acme/old"), VersionSpec::SelfVersion)],
     );
     assert_eq!(
         metadata.provide,
-        vec![(PackageName::new("psr/log-implementation"), version)],
+        vec![(PackageName::new("psr/log-implementation"), VersionSpec::Any)],
     );
 }
 
@@ -574,8 +574,8 @@ async fn dev_requirements_are_never_offered() {
     "#};
     let provider = discovered(&server, manifest, Stability::Stable).await;
 
-    // An installed dependency's own dev requirements are not resolved, whichever
-    // kind of source supplied it.
+    // An installed dependency's own dev requirements are not resolved,
+    // whichever kind of source supplied it.
     let metadata = provider
         .metadata(provider.name(), &parse_version("1.0.0").unwrap())
         .await

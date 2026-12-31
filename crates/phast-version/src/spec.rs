@@ -3,7 +3,8 @@
 //! Both hold a `self.version` sentinel that only resolves once the declaring
 //! package's version is known, so neither can be modeled as a plain value:
 //!
-//! - [`VersionSpec`] is a `replace` / `provide` value and resolves to a `Version`.
+//! - [`VersionSpec`] is a `replace` / `provide` value. The solver reads it, since `*`
+//!   means every version and no single `Version` can say that.
 //! - [`RequireSpec`] is a `require` / `require-dev` / `conflict` value and resolves
 //!   to a `Constraint` (those sections are ranges, not single versions).
 
@@ -21,36 +22,21 @@ use std::str::FromStr;
 pub enum VersionSpec {
     /// `self.version`: the declaring package's own version.
     SelfVersion,
-    /// `*`: replace-all or provide-any. Like `self.version` it names no version
-    /// of its own, so it too resolves to the declaring package's.
+    /// `*`: replace-all or provide-any, so every version of the name.
     Any,
     /// A concrete version, e.g. `1.2.0`.
     Exact(Version),
 }
 
-#[rustfmt::skip]
-impl VersionSpec {
-    /// The concrete version this spec denotes for a package resolved at
-    /// `declaring`. `self.version` and `*` resolve to the declaring version;
-    /// an exact version resolves to itself.
-    pub fn resolve(&self, declaring: &Version) -> Version {
-        match self {
-            VersionSpec::SelfVersion | VersionSpec::Any
-                                        => declaring.clone(),
-            VersionSpec::Exact(version) => version.clone(),
-        }
-    }
-}
-
 /// Composer's sentinel in a `replace`/`provide` map meaning "the same version as
-/// the package declaring it" (e.g. `laravel/framework` replacing every
-/// `illuminate/*` at `self.version`). It is not a version string, so it is
-/// resolved to the declaring package's own version rather than parsed.
+/// the package declaring it" (e.g. `laravel/framework` replacing every `illuminate/*`
+/// at `self.version`). It is not a version string, so it maps to [`VersionSpec::SelfVersion`]
+/// instead of being parsed.
 const SELF_VERSION: &str = "self.version";
 
 /// Composer's wildcard in a `replace`/`provide` map, meaning "any/all versions"
 /// (e.g. `laravel/framework` replacing `spatie/once` at `*`). Like [`SELF_VERSION`]
-/// it is not a concrete version, so it resolves to the declaring package's own.
+/// it is not a concrete version, so it maps to [`VersionSpec::Any`].
 const ANY_VERSION: &str = "*";
 
 #[rustfmt::skip]

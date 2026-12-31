@@ -141,6 +141,7 @@ impl Cache {
     ///
     /// Errors are intentionally ignored: a failed cache write is not fatal.
     /// If the registry did not send an ETag, the sidecar file is not written.
+    #[rustfmt::skip]
     pub fn write_metadata(
         &self,
         name: &PackageName,
@@ -149,7 +150,7 @@ impl Cache {
         etag: Option<&str>,
     ) {
         let cache_path = self.metadata_path(name, kind);
-        let etag_path = self.etag_path(name, kind);
+        let etag_path  = self.etag_path(name, kind);
 
         if let Some(parent) = cache_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -157,9 +158,12 @@ impl Cache {
 
         let _ = std::fs::write(&cache_path, body);
 
-        if let Some(etag) = etag {
-            let _ = std::fs::write(&etag_path, etag);
-        }
+        // An ETag belongs to one body, so a body without one
+        // drops the ETag left by the last.
+        let _ = match etag {
+            Some(etag) => std::fs::write(&etag_path, etag),
+            None       => std::fs::remove_file(&etag_path),
+        };
     }
 }
 

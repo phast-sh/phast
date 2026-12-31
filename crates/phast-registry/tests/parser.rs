@@ -179,11 +179,12 @@ fn a_response_that_is_not_json_names_the_package_in_the_error() {
 }
 
 #[test]
-fn a_response_with_no_packages_key_is_an_error() {
-    // Distinct from a response that names another package: this one is not a p2
-    // response at all, so it is reported rather than read as no versions.
-    let parsed = ParsedPackage::from_p2_response(&PackageName::new(NAME), "{}");
-    assert!(parsed.is_err());
+fn a_response_with_only_security_advisories_yields_no_versions() {
+    let json = json!({ "security-advisories": [] }).to_string();
+
+    // packages.drupal.org answers this way for a package it doesn't host,
+    // such as drupal/core. It reads as absent, so the next registry is asked.
+    assert!(versions(&json).is_empty());
 }
 
 // ---------------------------------------------------------------------------

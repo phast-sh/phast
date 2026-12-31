@@ -286,10 +286,8 @@ impl RegistryRouter {
         for repository in repositories {
             match repository {
                 PackageProvider::Registry { url, name } => {
-                    let provider = RegistryProvider::new(url, self.http_client.clone(), options.clone())
-                        .with_cache(Cache::new(&self.cache_root));
                     let index = self
-                        .add_provider(RoutedProvider::Registry(Box::new(provider)));
+                        .add_registry(url, options.clone());
                     if let Some(name) = name {
                         registry.insert(name, index);
                     }
@@ -333,6 +331,13 @@ impl RegistryRouter {
         }
 
         Ok(())
+    }
+
+    /// Add the registry at `url`, returning its index for `[sources]` to name.
+    fn add_registry(&mut self, url: &str, options: RegistryOptions) -> usize {
+        let cache    = Cache::new(&self.cache_root);
+        let provider = RegistryProvider::new(url, self.http_client.clone(), cache, options);
+        self.add_provider(RoutedProvider::Registry(Box::new(provider)))
     }
 
     /// Push a provider and return its index in `providers`.

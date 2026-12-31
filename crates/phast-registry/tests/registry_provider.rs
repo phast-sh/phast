@@ -10,7 +10,7 @@ use phast_registry::provider::{Lockable, RegistryProvider};
 use phast_registry::router::RegistryOptions;
 use phast_resolver::provider::Provider;
 use phast_version::parser;
-use phast_version::{Constraint, Stability};
+use phast_version::{Constraint, Stability, VersionSpec};
 
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
@@ -35,10 +35,9 @@ fn options() -> RegistryOptions {
     }
 }
 
-/// A provider reading `server`, caching into `dir` and filtering by `options`.
-fn provider(server: &MockServer, dir: &Path, options: RegistryOptions) -> RegistryProvider {
-    RegistryProvider::new(server.uri(), HttpClient::new().unwrap(), options)
-        .with_cache(Cache::new(dir))
+/// A provider reading the registry at `url`, caching into `dir` and filtering by `options`.
+fn provider(url: &str, dir: &Path, options: RegistryOptions) -> RegistryProvider {
+    RegistryProvider::new(url, HttpClient::new().unwrap(), Cache::new(dir), options)
 }
 
 /// Answer discovery on `server` with `template` as the metadata-url, which is
@@ -105,7 +104,7 @@ async fn a_v2_registry_is_found_through_its_metadata_url() {
 
     let tmp = TempDir::new().unwrap();
     assert_eq!(
-        versions(&provider(&server, tmp.path(), options())).await,
+        versions(&provider(&server.uri(), tmp.path(), options())).await,
         ["2.0", "1.0"],
     );
 }
@@ -127,7 +126,34 @@ async fn an_absolute_metadata_url_is_used_as_published() {
     // that already parses as a URL is not joined onto the base.
     let tmp = TempDir::new().unwrap();
     assert_eq!(
-        versions(&provider(&server, tmp.path(), options())).await,
+        versions(&provider(&server.uri(), tmp.path(), options())).await,
+        ["1.0"],
+    );
+}
+
+#[tokio::test]
+async fn a_metadata_url_starting_with_a_slash_is_relative_to_the_host() {
+    // packages.drupal.org/8 does this: its metadata lives under the host, outside `/8`.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/8/packages.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "metadata-url": "/files/packages/8/p2/%package%.json",
+        })))
+        .mount(&server)
+        .await;
+    serve(
+        &server,
+        "/files/packages/8/p2/vendor/pkg.json",
+        published(json!([{ "version": "1.0.0" }])),
+    )
+    .await;
+    absent(&server, "/files/packages/8/p2/vendor/pkg~dev.json").await;
+
+    let url = format!("{}/8", server.uri());
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        versions(&provider(&url, tmp.path(), options())).await,
         ["1.0"],
     );
 }
@@ -157,7 +183,7 @@ async fn v2_discovery_happens_once_for_the_whole_resolve() {
     // A resolve touches hundreds of packages, so the API mode is settled once
     // and every later lookup goes straight to its metadata file.
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     provider
         .versions(&PackageName::new("vendor/pkg-a"))
         .await
@@ -189,7 +215,7 @@ async fn a_v1_registry_serves_every_package_inline() {
 
     let tmp = TempDir::new().unwrap();
     assert_eq!(
-        versions(&provider(&server, tmp.path(), options())).await,
+        versions(&provider(&server.uri(), tmp.path(), options())).await,
         ["2.0", "1.0"],
     );
 }
@@ -218,7 +244,7 @@ async fn a_package_with_only_dev_branches_is_still_found() {
         ..options()
     };
     assert_eq!(
-        versions(&provider(&server, tmp.path(), dev)).await,
+        versions(&provider(&server.uri(), tmp.path(), dev)).await,
         ["dev-main"],
     );
 }
@@ -245,7 +271,7 @@ async fn a_package_a_v1_registry_does_not_carry_has_no_versions() {
     // Absence is an answer, not a failure: an error would stop a chained lookup before it
     // reached the registry that does carry the package.
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     assert!(versions(&provider).await.is_empty());
 }
 
@@ -257,7 +283,7 @@ async fn a_package_missing_from_both_files_has_no_versions() {
     absent(&server, "/p2/vendor/pkg~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     assert!(versions(&provider).await.is_empty());
 
     // Asked for anyway, the metadata lookup fails, and a chain holds several registries,
@@ -283,7 +309,7 @@ async fn an_absent_package_is_not_asked_for_twice() {
     absent(&server, "/p2/vendor/pkg~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     assert!(versions(&provider).await.is_empty());
     assert!(versions(&provider).await.is_empty());
 
@@ -304,7 +330,7 @@ async fn a_transient_failure_is_asked_again() {
         .await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let error = match provider.versions(&name()).await {
         Ok(_) => panic!("a 500 must not resolve"),
         Err(error) => error.to_string(),
@@ -367,13 +393,13 @@ async fn tagged_and_dev_metadata_are_revalidated_separately() {
     let tmp = TempDir::new().unwrap();
 
     // First resolve: both files fetched fresh (200) and cached in their own slots.
-    let first = versions(&provider(&server, tmp.path(), options())).await;
+    let first = versions(&provider(&server.uri(), tmp.path(), options())).await;
 
     // Second resolve, fresh provider over the same cache dir: each file is
     // conditionally re-fetched with ITS OWN ETag and answered from disk (304).
     // Under a shared slot the wrong ETag would be sent, the 200 mock is spent,
     // no mock would match, and the tagged version would drop out.
-    let second = versions(&provider(&server, tmp.path(), options())).await;
+    let second = versions(&provider(&server.uri(), tmp.path(), options())).await;
 
     // Each mount's `.expect(1)` (verified on server Drop) proves the tagged and
     // dev resources were each served once fresh and once from their own 304 slot.
@@ -418,7 +444,7 @@ async fn versions_come_back_newest_first() {
     // decides that the newest release wins rather than whichever was published.
     let tmp = TempDir::new().unwrap();
     assert_eq!(
-        versions(&provider(&server, tmp.path(), options())).await,
+        versions(&provider(&server.uri(), tmp.path(), options())).await,
         ["3.0", "2.0", "1.0"],
     );
 }
@@ -437,7 +463,7 @@ async fn a_version_below_the_stability_floor_is_dropped() {
 
     let tmp = TempDir::new().unwrap();
     assert!(
-        versions(&provider(&server, tmp.path(), options()))
+        versions(&provider(&server.uri(), tmp.path(), options()))
             .await
             .is_empty(),
     );
@@ -463,7 +489,7 @@ async fn a_stability_override_lowers_the_floor_for_one_package_only() {
         ..options()
     };
     assert!(
-        versions(&provider(&server, tmp.path(), elsewhere))
+        versions(&provider(&server.uri(), tmp.path(), elsewhere))
             .await
             .is_empty(),
     );
@@ -474,7 +500,7 @@ async fn a_stability_override_lowers_the_floor_for_one_package_only() {
         ..options()
     };
     assert_eq!(
-        versions(&provider(&server, tmp.path(), here)).await,
+        versions(&provider(&server.uri(), tmp.path(), here)).await,
         ["dev-main"],
     );
 }
@@ -504,7 +530,7 @@ async fn a_release_published_inside_the_age_window_is_held_back() {
         ..options()
     };
     assert_eq!(
-        versions(&provider(&server, tmp.path(), delayed)).await,
+        versions(&provider(&server.uri(), tmp.path(), delayed)).await,
         ["1.0"],
     );
 }
@@ -532,7 +558,7 @@ async fn a_release_with_no_usable_timestamp_clears_the_age_window() {
         ..options()
     };
     assert_eq!(
-        versions(&provider(&server, tmp.path(), delayed)).await,
+        versions(&provider(&server.uri(), tmp.path(), delayed)).await,
         ["2.0", "1.0"],
     );
 }
@@ -560,7 +586,7 @@ async fn a_rejected_version_is_recorded_with_the_reason() {
         minimum_package_age: Some(Duration::from_secs(24 * 60 * 60)),
         ..options()
     };
-    let provider = provider(&server, tmp.path(), delayed);
+    let provider = provider(&server.uri(), tmp.path(), delayed);
     assert_eq!(versions(&provider).await, ["1.0"]);
     assert_eq!(versions(&provider).await, ["1.0"]);
 
@@ -592,7 +618,7 @@ async fn a_rejected_version_is_recorded_with_the_reason() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn replace_and_provide_specs_resolve_to_the_package_version() {
+async fn replace_and_provide_specs_are_kept_as_declared() {
     let server = MockServer::start().await;
     discovery(&server, METADATA_URL).await;
 
@@ -615,22 +641,29 @@ async fn replace_and_provide_specs_resolve_to_the_package_version() {
     absent(&server, "/p2/laravel/framework~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let name = PackageName::new("laravel/framework");
     let version = parser::parse_version("11.0.0").unwrap();
     let meta = provider.metadata(&name, &version).await.unwrap();
 
-    let replaced: std::collections::HashSet<_> = meta.replace.into_iter().collect();
+    let mut replaced = meta.replace;
+    replaced.sort_by(|(a, _), (b, _)| a.cmp(b));
     assert_eq!(
         replaced,
-        std::collections::HashSet::from([
-            (PackageName::new("illuminate/auth"), version.clone()),
-            (PackageName::new("spatie/once"), version.clone()),
-        ]),
+        vec![
+            (
+                PackageName::new("illuminate/auth"),
+                VersionSpec::SelfVersion,
+            ),
+            (PackageName::new("spatie/once"), VersionSpec::Any),
+        ],
     );
     assert_eq!(
         meta.provide,
-        vec![(PackageName::new("psr/container-implementation"), version)],
+        vec![(
+            PackageName::new("psr/container-implementation"),
+            VersionSpec::SelfVersion,
+        )],
     );
 }
 
@@ -657,7 +690,7 @@ async fn a_conflict_is_reported_with_its_constraint() {
     absent(&server, "/p2/pestphp/pest~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let name = PackageName::new("pestphp/pest");
     let version = parser::parse_version("4.7.8").unwrap();
     let meta = provider.metadata(&name, &version).await.unwrap();
@@ -693,7 +726,7 @@ async fn a_self_version_requirement_resolves_to_the_package_version() {
     absent(&server, "/p2/illuminate/database~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let name = PackageName::new("illuminate/database");
     let version = parser::parse_version("11.0.0").unwrap();
     let meta = provider.metadata(&name, &version).await.unwrap();
@@ -730,7 +763,7 @@ async fn an_inline_alias_in_a_dependency_requires_only_the_branch() {
     absent(&server, "/p2/vendor/library~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let name = PackageName::new("vendor/library");
     let version = parser::parse_version("1.0.0").unwrap();
     let meta = provider.metadata(&name, &version).await.unwrap();
@@ -757,7 +790,7 @@ async fn metadata_for_a_version_the_registry_never_published_is_an_error() {
     absent(&server, "/p2/vendor/pkg~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let absent = parser::parse_version("9.9.9").unwrap();
     let error = match provider.metadata(&name(), &absent).await {
         Ok(_) => panic!("an unpublished version has no metadata"),
@@ -803,7 +836,7 @@ async fn the_lock_entry_carries_what_the_registry_published() {
     absent(&server, "/p2/vendor/pkg~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let version = parser::parse_version("1.0.0").unwrap();
     let locked = provider.lock(&name(), &version).await.unwrap();
 
@@ -842,7 +875,7 @@ async fn locking_a_version_that_was_never_resolved_is_an_error() {
     absent(&server, "/p2/vendor/pkg~dev.json").await;
 
     let tmp = TempDir::new().unwrap();
-    let provider = provider(&server, tmp.path(), options());
+    let provider = provider(&server.uri(), tmp.path(), options());
     let never = parser::parse_version("9.9.9").unwrap();
 
     // Locking reads what resolution already fetched, so a version that was never

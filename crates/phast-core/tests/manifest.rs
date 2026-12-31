@@ -231,6 +231,49 @@ fn composer_json_skips_unknown_repository_type() {
 }
 
 #[test]
+fn composer_json_repositories_take_an_object_in_order() {
+    let json = indoc! {r#"
+        {
+            "repositories": {
+                "zeta":  { "type": "composer", "url": "https://repo.example.com" },
+                "alpha": { "type": "vcs", "url": "https://github.com/acme/widget.git" }
+            }
+        }
+    "#};
+    let manifest = Manifest::from_composer_json(json).unwrap();
+
+    assert_eq!(manifest.repositories.len(), 2);
+    assert!(matches!(
+        &manifest.repositories[0],
+        Repository::Composer { url, .. } if url == "https://repo.example.com",
+    ));
+    assert!(matches!(
+        &manifest.repositories[1],
+        Repository::Vcs { url, .. } if url == "https://github.com/acme/widget.git",
+    ));
+}
+
+#[test]
+fn composer_json_packagist_false_turns_packagist_off() {
+    let forms = [
+        r#"{ "repositories": [{ "packagist.org": false }] }"#,
+        r#"{ "repositories": { "packagist.org": false } }"#,
+        r#"{ "repositories": { "packagist": false } }"#,
+    ];
+
+    for json in forms {
+        let manifest = Manifest::from_composer_json(json).unwrap();
+        assert!(
+            matches!(
+                &manifest.repositories[..],
+                [Repository::Packagist { url: None, .. }]
+            ),
+            "expected Packagist off for {json}",
+        );
+    }
+}
+
+#[test]
 fn composer_json_scripts_take_an_object_in_order() {
     let json = indoc! {r#"
         {

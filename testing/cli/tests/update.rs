@@ -185,6 +185,31 @@ async fn update_installs_what_it_resolved() {
 }
 
 #[tokio::test]
+async fn update_replaces_a_package_it_moved() {
+    let registry = registry().await;
+    let project = project().lock(LOCK);
+
+    project
+        .cmd()
+        .args(["install", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    project
+        .cmd()
+        .args(["update", "--registry-url", &registry.uri()])
+        .assert()
+        .success();
+
+    assert!(
+        project
+            .read("vendor/vendor/alpha/composer.json")
+            .contains("1.1.0"),
+        "vendor/ kept 1.0.0 after update moved the lock to 1.1.0",
+    );
+}
+
+#[tokio::test]
 async fn update_no_dev_still_locks_the_dev_packages() {
     let registry = registry().await;
     let project = Project::new().manifest(MANIFEST_WITH_DEV);

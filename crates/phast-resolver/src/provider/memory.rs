@@ -5,6 +5,7 @@
 //!
 //! ```
 //! use phast_resolver::provider::memory::MemoryProvider;
+//! use phast_version::VersionSpec;
 //! use phast_version::parser::{parse_constraint, parse_version};
 //!
 //! let v3 = parse_version("3.0.0").unwrap();
@@ -14,7 +15,7 @@
 //!     ("psr/log".into(), parse_constraint("^3.0").unwrap()),
 //! ]);
 //! provider.add_package("psr/log", v3.clone(), vec![]);
-//! provider.add_provide("psr/log", &v3, "psr/log-implementation", v3.clone());
+//! provider.add_provide("psr/log", &v3, "psr/log-implementation", VersionSpec::Exact(v3.clone()));
 //! ```
 
 use crate::provider::{PackageMetadata, Provider};
@@ -23,19 +24,19 @@ use std::collections::HashMap;
 use std::future::{Future, ready};
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, Version};
+use phast_version::{Constraint, Version, VersionSpec};
 
 /// Shorthand for a list of parsed (package, constraint) dependency pairs.
 type Deps = Vec<(PackageName, Constraint)>;
-/// Shorthand for a list of (package, version) provide/replace entries.
-type NamedVersions = Vec<(PackageName, Version)>;
+/// Shorthand for a list of (package, version spec) provide/replace entries.
+type NamedSpecs = Vec<(PackageName, VersionSpec)>;
 
 /// One registered version of a package.
 struct VersionEntry {
     deps: Deps,
     conflict: Deps,
-    provide: NamedVersions,
-    replace: NamedVersions,
+    provide: NamedSpecs,
+    replace: NamedSpecs,
 }
 
 /// In-memory [`Provider`] for use in tests and benchmarks.
@@ -102,7 +103,7 @@ impl MemoryProvider {
         name: impl Into<String>,
         version: &Version,
         replaced: impl Into<String>,
-        at: Version,
+        at: VersionSpec,
     ) {
         self.entry(name, version)
             .replace
@@ -117,7 +118,7 @@ impl MemoryProvider {
         name: impl Into<String>,
         version: &Version,
         provided: impl Into<String>,
-        at: Version,
+        at: VersionSpec,
     ) {
         self.entry(name, version)
             .provide

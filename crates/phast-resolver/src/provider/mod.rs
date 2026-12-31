@@ -23,7 +23,7 @@ pub mod memory;
 use std::future::Future;
 
 use phast_core::package::PackageName;
-use phast_version::{Constraint, Version};
+use phast_version::{Constraint, Version, VersionSpec};
 
 /// Resolved metadata for a single package version, returned by [`Provider::metadata`].
 pub struct PackageMetadata {
@@ -37,10 +37,10 @@ pub struct PackageMetadata {
     pub require_dev: Vec<(PackageName, Constraint)>,
     /// Packages this version conflicts with: package name paired with the versions it rules out.
     pub conflict: Vec<(PackageName, Constraint)>,
-    /// Packages this version replaces: package name paired with the replaced version.
-    pub replace: Vec<(PackageName, Version)>,
-    /// Virtual packages this version provides: package name paired with the provided version.
-    pub provide: Vec<(PackageName, Version)>,
+    /// Packages this version replaces, each with the version it was declared at.
+    pub replace: Vec<(PackageName, VersionSpec)>,
+    /// Virtual packages this version provides, each with the version it was declared at.
+    pub provide: Vec<(PackageName, VersionSpec)>,
 }
 
 /// The async interface the resolver uses to fetch package data.

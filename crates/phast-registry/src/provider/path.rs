@@ -191,13 +191,13 @@ impl Provider for PathProvider {
             .manifest
             .replace
             .iter()
-            .map(|(n, s)| (n.clone(), s.resolve(&self.version)))
+            .map(|(n, s)| (n.clone(), s.clone()))
             .collect();
         let provide = self
             .manifest
             .provide
             .iter()
-            .map(|(n, s)| (n.clone(), s.resolve(&self.version)))
+            .map(|(n, s)| (n.clone(), s.clone()))
             .collect();
 
         Ok(PackageMetadata {

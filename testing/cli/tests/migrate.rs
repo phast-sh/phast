@@ -91,6 +91,30 @@ fn migrate_full_structure() {
 }
 
 #[test]
+fn migrate_keeps_packagist_off_in_either_form() {
+    let forms = [
+        r#"{ "repositories": [
+            { "type": "composer", "url": "https://example.com" },
+            { "packagist.org": false }
+        ]}"#,
+        r#"{ "repositories": {
+            "internal": { "type": "composer", "url": "https://example.com" },
+            "packagist.org": false
+        }}"#,
+    ];
+
+    for composer_json in forms {
+        let phast_toml = migrate(composer_json);
+        let repositories = phast_toml["repositories"].as_array().unwrap();
+
+        assert_eq!(repositories.len(), 2, "{composer_json}");
+        assert_eq!(repositories[0]["url"].as_str(), Some("https://example.com"));
+        assert_eq!(repositories[1]["type"].as_str(), Some("packagist"));
+        assert!(repositories[1].get("url").is_none(), "{composer_json}");
+    }
+}
+
+#[test]
 fn migrate_produces_phast_toml() {
     let project = project(COMPOSER_JSON);
 

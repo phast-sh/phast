@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use phast_core::lock::phast::DistType;
 use phast_core::manifest::VcsType;
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value::Object;
 use serde_json::{Map, Value, from_value};
 
@@ -21,7 +22,8 @@ use serde_json::{Map, Value, from_value};
 /// `/p2/%package%.json` on packagist.org.
 #[derive(Debug, Deserialize)]
 pub struct P2Response {
-    /// Map of package name to its raw version entries (one entry per version).
+    /// Package name to its raw version entries. A response may leave it out.
+    #[serde(default)]
     pub packages: HashMap<String, Vec<Value>>,
     /// Present and set to `"composer/2.0"` when the minified format is used.
     pub minified: Option<String>,
@@ -78,15 +80,15 @@ pub struct P2Version {
     pub license: Value,
 
     /// Arbitrary keywords describing the package.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub keywords: Vec<String>,
 
     /// Package authors.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub authors: Vec<P2Author>,
 
     /// Support links (issues, source, docs, etc.).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub support: HashMap<String, String>,
 
     /// Arbitrary extra metadata preserved from composer.json.
@@ -111,6 +113,17 @@ pub struct P2Version {
     /// Executable scripts shipped with this package, relative to the package root.
     #[serde(default)]
     pub bin: Vec<String>,
+}
+
+/// Read a field Phast only records, or its default when the registry published
+/// another shape, so a malformed field doesn't cost the whole version.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(from_value(value).unwrap_or_default())
 }
 
 /// An author entry inside a p2 version.

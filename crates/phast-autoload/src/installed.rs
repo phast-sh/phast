@@ -2,12 +2,12 @@
 //! reading back what the last install recorded.
 //!
 //! Many packages call `\Composer\InstalledVersions::getVersion('vendor/pkg')`
-//! at runtime to check what is installed. This call reads `installed.php`.
-//! Without it, those packages throw or silently fail.
+//! at runtime to check what is installed. This call reads `installed.php`. Without it,
+//! those packages throw or silently fail.
 //!
-//! `vendor/composer/installed.json` is read by Laravel's `PackageManifest::build()`
-//! to discover service providers via `extra.laravel`. Without it, `package:discover`
-//! writes an empty `bootstrap/cache/packages.php` and providers are never registered.
+//! Frameworks and tools read `installed.json` to find packages and their `extra`,
+//! so the file keeps the format Composer writes. Phast reads it back too, to compare
+//! the last install with the lock.
 
 use crate::render;
 
@@ -214,31 +214,81 @@ impl Installed {
 /// from what is on disk. Only well-formed `vendor/package` names come back.
 #[rustfmt::skip]
 pub fn written(vendor_dir: &Path) -> Vec<PackageName> {
+    entries(vendor_dir)
+        .iter()
+        .filter_map(|package| package.get("name")?.as_str())
+        .filter(|name| PackageName::is_well_formed(name))
+        .map(PackageName::new)
+        .collect()
+}
+
+/// The names in `packages` that `vendor/` already holds at their locked version:
+/// the last install recorded each one at the same version, and at the same reference
+/// when both sides have one.
+///
+/// Empty when `installed.json` is missing or can't be read, so every package counts
+/// as changed.
+#[rustfmt::skip]
+pub fn current(vendor_dir: &Path, packages: &[PackageDef]) -> HashSet<String> {
+    let entries = entries(vendor_dir);
+
+    packages
+        .iter()
+        .filter(|package| entries.iter().any(|entry| records(entry, package)))
+        .map(|package| package.name.clone())
+        .collect()
+}
+
+/// The package entries in `vendor/composer/installed.json`, or none when the file
+/// is missing or can't be read.
+#[rustfmt::skip]
+fn entries(vendor_dir: &Path) -> Vec<Value> {
     let path = vendor_dir
         .join("composer")
         .join("installed.json");
 
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(content) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let Ok(json) = serde_json::from_str::<Value>(&text) else {
+    let Ok(mut json) = serde_json::from_str::<Value>(&content) else {
         return Vec::new();
     };
 
     // Composer 2 wraps the list in `packages`;
     // Composer 1 wrote the bare array.
-    let packages = json
-        .get("packages")
-        .unwrap_or(&json);
+    let packages = match json.get_mut("packages") {
+        Some(packages) => packages.take(),
+        None           => json,
+    };
 
-    packages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|package| package.get("name")?.as_str())
-        .filter(|name| PackageName::is_well_formed(name))
-        .map(PackageName::new)
-        .collect()
+    match packages {
+        Value::Array(entries) => entries,
+                            _ => Vec::new(),
+    }
+}
+
+/// Whether `entry` records `package` at its locked version and reference.
+#[rustfmt::skip]
+fn records(entry: &Value, package: &PackageDef) -> bool {
+    let field = |path: &[&str]| path
+        .iter()
+        .try_fold(entry, |value, key| value.get(key))
+        .and_then(Value::as_str);
+
+    // Phast writes the reference at the top level, Composer under `dist` and `source`.
+    let recorded = field(&["reference"])
+        .or_else(|| field(&["dist", "reference"]))
+        .or_else(|| field(&["source", "reference"]));
+
+    // When either side has no reference, only the version is compared.
+    let same_reference = match (recorded, reference(package)) {
+        (Some(recorded), Some(locked)) => recorded == locked,
+                                     _ => true,
+    };
+
+    field(&["name"]) == Some(package.name.as_str())
+        && field(&["version"]) == Some(package.version.as_str())
+        && same_reference
 }
 
 /// The commit reference to record for `package`: the dist's, falling back to the

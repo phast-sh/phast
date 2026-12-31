@@ -135,20 +135,35 @@ impl VcsHost for Host {
 
 /// Pick a host driver for a repository URL, or `None` if the host is unsupported.
 ///
-/// A URL that does not parse, names no host, or names a host with no driver yields
-/// `None`, which covers self-hosted git and SSH remotes as much as a host nobody
+/// A URL or git remote that does not parse, names no host, or names a host with
+/// no driver yields `None`, which covers self-hosted git as much as a host nobody
 /// has written a driver for.
 #[rustfmt::skip]
 pub fn host_for(url: &str, client: HttpClient) -> Option<Host> {
-    let host = Url::parse(url)
-        .ok()?
-        .host_str()?
-        .to_owned();
+    let url = remote_url(url)?;
 
-    match host.as_str() {
-        "github.com" => GitHubHost::parse(url, client).map(Host::GitHub),
+    match url.host_str()? {
+        "github.com" => GitHubHost::parse(url.as_str(), client).map(Host::GitHub),
                    _ => None,
     }
+}
+
+/// `remote` as a URL, reading git's SCP-style `git@github.com:owner/repo.git`
+/// as `ssh://git@github.com/owner/repo.git`.
+fn remote_url(remote: &str) -> Option<Url> {
+    // A real URL, `https://` or `ssh://`, is used as written.
+    if let Ok(url) = Url::parse(remote) {
+        return Some(url);
+    }
+
+    // git's own syntax: `[user@]host:path`, with no `/` before the colon.
+    let (host, path) = remote.split_once(':')?;
+    if host.contains('/') {
+        return None;
+    }
+
+    // The same remote written as a URL, which git treats as equal.
+    Url::parse(&format!("ssh://{host}/{path}")).ok()
 }
 
 /// The package manifest at `reference`, trying `composer.json` then `phast.toml`.
