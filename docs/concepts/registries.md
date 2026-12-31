@@ -124,6 +124,9 @@ Notes and current limits:
 - **GitHub only** for now (`github.com`). The host layer is generic; GitLab and
   others are planned. A repository on an unsupported host is warned about and
   skipped.
+- The `url` can be written the way git writes it, `git@github.com:php-fig/log.git`,
+  or as `ssh://` or `https://`. Phast reads the repository through GitHub's API in
+  every case, so no SSH key is needed.
 - Versions come from **git tags** (a leading `v` is stripped, so `v1.2.0` and
   `1.2.0` are the same version); branches are available as `dev-{branch}` versions.
 - **Branch aliases** are honored: if the repository's own manifest declares
